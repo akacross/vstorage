@@ -66,7 +66,7 @@
 ]]
 
 local rp = {}
-rp._VERSION = '0.2.1'
+rp._VERSION = '0.2.2'
 
 local CLAIM = 'rp.stats'
 
@@ -274,13 +274,31 @@ function rp.detect(serverName)
     return nil
 end
 
---- Set the live profile and notify. Returns the profile in force afterwards.
+--[[
+    Set the live profile and notify. Returns the profile in force afterwards.
+
+    IT ALSO FIRES ON THE FIRST DETECTION OF THE DEFAULT PROFILE, and that is
+    not a nicety - it is a bug fix (0.2.2).
+
+    `state.profile` starts as `profiles.hrp` so that every accessor has
+    something to read before detection. Detecting Horizon therefore hands back
+    THE SAME TABLE, so a plain `profile ~= state.profile` was false and no
+    listener ever ran. A mod driven entirely by `onProfile` was live on Paraiso
+    and completely inert on Horizon - which is exactly how hud 1.4.39 shipped a
+    Horizon profile that never once ran, and why its signatures looked wrong
+    when most of them were right.
+
+    Going from DEFAULTED to KNOWN is a real transition even when the profile
+    object does not move, so it is reported. `wasKnown` is what makes this
+    fire once rather than on every attach() retry.
+]]
 function rp.setProfile(profile)
     if not profile then return state.profile end
+    local wasKnown = state.profileKnown
     local changed = profile ~= state.profile
     state.profile = profile
     state.profileKnown = true
-    if changed then fireProfile() end
+    if changed or not wasKnown then fireProfile() end
     return profile
 end
 
