@@ -9,6 +9,8 @@ by part of the vehicle's name - `/v 3`, `/v infernus` - without opening
 anything. What is currently out is tracked, so the list on screen matches the
 garage rather than the last time you looked at it.
 
+![The vstorage settings window](media/menu.png)
+
 ## Two servers, one seam
 
 | | Horizon Roleplay | Paraiso Roleplay |
