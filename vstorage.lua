@@ -1,6 +1,6 @@
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.1")
+script_version("0.1.2")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -230,6 +230,43 @@ local sourceHrpM  = modules.sourceHrpM
 local sourcePrpM  = modules.sourcePrpM
 
 local new = imgui.new
+
+--[[
+    THE ACCENT, AND THE TITLE BAR FILL - the whole theme change for this mod.
+
+    akacross.style 0.5.0 takes the accent pair as parameters, and deriveAccentColors
+    pushes it through the section headings, the card edge and title, the
+    checkmarks, the slider grabs, the tab highlights and the registry's default
+    title bar. The metrics, the greys and the rounding stay the shared theme's,
+    so this mod keeps tracking that file rather than drifting from a copy. There
+    is no palette here.
+
+    TWO COLOURS, BECAUSE THERE ARE TWO JOBS. ACCENT is the LIVE mark - check
+    marks, slider grabs, the section headings, the card edge - and it is meant
+    to be bright, because those are small. ACCENT_DIM is the RESTING FILL:
+    tabs, headers, hover states, borders, separators. Those are large areas,
+    and painting them at full accent turns a selected tab into a solid bar of
+    pure colour with the label sitting on top of it. #1C6E78 is autofps's own
+    dim half of the same pair, so this is that palette rather than a guess.
+
+    style.apply takes both (0.5.0); pass one and it behaves like 0.4.0, pass
+    none and the shared purple pair is unchanged.
+
+    {r,g,b} floats: that is what style.toAccent takes (it also accepts an ImVec4
+    out of a colour picker, which is how autobind feeds it a user setting). A
+    hex integer is silently ignored and the shared purple comes back. Each mod
+    declares its own pair rather than reading one from akacross.style, because
+    autobind's accent is a USER SETTING - the shared module owns the role split,
+    not the hue.
+
+    TITLEBAR_FILL is the second argument. window 0.3.0's default onTitleBar lets
+    the bar fill default to the ACTIVE ACCENT, which renders as a solid cyan
+    strip; the look this matches puts the dark panel colour there and keeps the
+    accent for things that are actually live.
+]]
+local ACCENT = {0x3A / 255, 0xCF / 255, 0xDE / 255}          -- autofps cyan #3ACFDE
+local ACCENT_DIM = {0x1C / 255, 0x6E / 255, 0x78 / 255}      -- the resting fill, #1C6E78
+local TITLEBAR_FILL = imgui.ImVec4(0x1A / 255, 0x20 / 255, 0x29 / 255, 1.0)  -- #1A2029
 
 -- akacross.functions does setfenv(1, extra_funcs), so everything that LOOKS
 -- like a global definition in that file (keycheck, PressTypes, string:upperFirst,
@@ -983,7 +1020,7 @@ uiScaleDirty = false
 function commitUIScale()
     scaleM.recompute(Settings.uiScale[0])
     rebuildFontAtlas()
-    pcall(function() require('akacross.style').apply() end)
+    pcall(function() require('akacross.style').apply(ACCENT, ACCENT_DIM) end)
     buildScaledConstants()
     if windows then windows:buildSizes() end
 end
@@ -1025,7 +1062,7 @@ imgui.OnInitialize(function()
             :format(shortName:upper(), uiM.unavailableReason() or 'unknown reason'))
     end
 
-    require('akacross.style').apply()
+    require('akacross.style').apply(ACCENT, ACCENT_DIM)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -1034,7 +1071,26 @@ end)
 local mousePos = imgui.ImVec2(0, 0)
 local noBackground = imgui.ImVec4(0, 0, 0, 0)
 
-windows = windowM.new{screenRes = screenRes, mousePos = mousePos}
+windows = windowM.new{
+    screenRes = screenRes,
+    mousePos = mousePos,
+    -- The registry's own bar, with the fill passed in - see TITLEBAR_FILL above.
+    -- Overlays never reach this: the registry only calls the hook for windows
+    -- whose `overlay` flag is false.
+    onTitleBar = function(name, title)
+        local e = windows and windows:get(name)
+        if not e then return end
+        local h = e.titlebarHeight and e.titlebarHeight[0]
+        require('akacross.style').titleBar{
+            title = title,
+            color = TITLEBAR_FILL,
+            -- the number the drag zone uses, so what you can see and what you
+            -- can grab stay one rectangle
+            scaledHeight = (h and h > 0) and h or nil,
+            onClose = function() e.open[0] = false end,
+        }
+    end,
+}
 
 local STORAGE_W, STORAGE_H = panelM.designSize()
 
@@ -1110,12 +1166,18 @@ windows:add('Storage', {
 --[[
     Tall enough for the Window tab to show its preview AND the controls that
     change it without scrolling - which is the whole reason the preview sits at
-    the top of that tab. 560 left Colors half off the bottom.
+    the top of that tab. 560 left Colors half off the bottom; 640 left the
+    Border row there, so this is re-measured rather than trusted.
+
+    Measured against the Window tab specifically. Storage carries dead space
+    below its last button as a result: the preview is 160px of fixed height
+    that only one tab pays for, and splitting it out would defeat the reason it
+    is on the same tab as the sliders it previews.
 
     Still well inside the sizer's 0.92-of-screen clamp at 1280x800, and the
     clamp handles anything smaller.
 ]]
-local SETTINGS_DESIGN = {w = 640, h = 640}
+local SETTINGS_DESIGN = {w = 640, h = 700}
 local settingsBody = imgui.ImVec2(0, 0)
 
 -- ---------------------------------------------------------------------------
@@ -1309,8 +1371,12 @@ windows:add('Storage Settings', {
     pos = Windows.positions.Settings,
     pivot = imgui.ImVec2(0.5, 0.5),
     size = imgui.ImVec2(SETTINGS_DESIGN.w, SETTINGS_DESIGN.h),
+    -- NoTitleBar: akacross.window 0.3.0 draws the shared bar for every
+    -- non-overlay window, so this wears the same one autobind does instead of
+    -- ImGui's stock grey strip. titlebarHeight below is both its height and the
+    -- drag zone.
     flags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
-        + imgui.WindowFlags.NoSavedSettings,
+        + imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoTitleBar,
     borderSize = new.float(1),
     dragging = new.bool(true),
     titlebarHeight = new.int(30),
@@ -1608,6 +1674,9 @@ local lastFired = {}
     fire its action on the press that bound it.
 ]]
 function onWindowMessage(msg, wparam, lparam)
+    -- Escape closes the top menu instead of opening the game's pause screen.
+    if windowM.escapeKey(msg, wparam, lparam) then return end
+
     -- WM_KEYDOWN / WM_SYSKEYDOWN only: KEYUP would bind on release, and CHAR
     -- gives a character rather than a key.
     if msg == 256 or msg == 260 then

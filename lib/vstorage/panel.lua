@@ -457,7 +457,9 @@ end
 --- a colour-tag scanner once per row per frame buys nothing.
 local function cell(text, color)
     imgui.PushStyleColor(imgui.Col.Text, color)
-    imgui.Text(text)
+    -- igText is printf and every cell here is server-supplied - a model name, a
+    -- place name - so the text is an ARGUMENT, not the format string.
+    imgui.Text('%s', text)
     imgui.PopStyleColor()
 end
 

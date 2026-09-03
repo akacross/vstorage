@@ -141,6 +141,13 @@ function M.editColor(label, buf, colorVec, displayLabel, useAlpha)
 
     local flags = imgui.ColorEditFlags.NoInputs + imgui.ColorEditFlags.NoLabel
         + (useAlpha and imgui.ColorEditFlags.AlphaBar or 0)
+    -- The FUNCTION is picked, then called once. `useAlpha and f(...) or g(...)`
+    -- reads like a ternary and is not one: a colour editor returns whether the
+    -- user CHANGED it, so on every frame they are not dragging it the first
+    -- call returns false and the `or` arm runs the second editor as well -
+    -- two swatches, the second wrapping onto its own line. hud shipped exactly
+    -- that bug (1.4.42); this form cannot have it, because a function value is
+    -- never false.
     local editor = useAlpha and 'ColorEdit4' or 'ColorEdit3'
 
     local changed = false
