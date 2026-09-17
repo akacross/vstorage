@@ -1,6 +1,6 @@
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.2")
+script_version("0.1.3")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -102,7 +102,7 @@ local DEPENDENCIES = {
 local LIB_URL = 'https://gitlab.com/akacross/vstorage/-/raw/main/lib/'
 local OWN_FILES = {
     'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua',
-    'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/dialog.lua',
+    'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/dialog.lua',
     'akacross/functions.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
     'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/scale.lua',
     'akacross/source.lua', 'akacross/style.lua', 'akacross/ui.lua',
@@ -124,22 +124,45 @@ local function bootstrapDeps()
     end
     local path = getWorkingDirectory() .. '\\lib\\akacross\\deps.lua'
     local probe = io.open(path, 'rb')
-    if probe then
-        local head = probe:read(16)
-        probe:close()
-        if head and #head > 0 then return false end
+    local text = probe and probe:read('*a') or ''
+    if probe then probe:close() end
+    -- Present AND able to resolve release manifests (deps 0.5.0 `sync`). An
+    -- older copy is replaced at most once per script version: the marker stops
+    -- a branch still serving the old file from being refetched every launch.
+    if text:find('function deps.sync', 1, true) then return false end
+    if #text > 0 then
+        local markerDir = getWorkingDirectory() .. '\\config\\vstorage'
+        local mf = io.open(markerDir .. '\\.depsboot', 'rb')
+        local seen = mf and mf:read('*a')
+        if mf then mf:close() end
+        if seen == scriptVersion then return false end
+        createDirectory(markerDir)
+        mf = io.open(markerDir .. '\\.depsboot', 'wb')
+        if mf then mf:write(scriptVersion); mf:close() end
     end
 
-    print('[' .. shortName:upper() .. '] lib/akacross/deps.lua is missing - fetching it, then repairing the rest')
+    print('[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing') .. ' - fetching it, then repairing the rest')
     createDirectory(getWorkingDirectory() .. '\\lib')
     createDirectory(getWorkingDirectory() .. '\\lib\\akacross')
-    downloadUrlToFile(LIB_URL .. 'akacross/deps.lua', path, function(_, status)
+    local staging = path .. '.new'
+    os.remove(staging)
+    downloadUrlToFile(LIB_URL .. 'akacross/deps.lua', staging, function(_, status)
         -- Reload rather than continue: everything below this point has already
-        -- decided deps is absent.
+        -- decided what deps is.
         if status == 6 then
             lua_thread.create(function()
                 wait(750)   -- settle: status 6 fires before the handle closes
-                if loadfile(path) then thisScriptRef:reload() end
+                if not loadfile(staging) then os.remove(staging) return end
+                os.remove(path)
+                if not os.rename(staging, path) then
+                    -- Wine/Windows: rename fails while any handle is open
+                    local src = io.open(staging, 'rb')
+                    local dst = src and io.open(path, 'wb')
+                    if dst then dst:write(src:read('*a')); dst:close() end
+                    if src then src:close() end
+                    os.remove(staging)
+                end
+                thisScriptRef:reload()
             end)
         end
     end)
@@ -166,7 +189,31 @@ end
 ]]
 local function selfHeal()
     local okHeal, healer = pcall(require, 'akacross.deps')
-    if not (okHeal and type(healer) == 'table' and healer.selfHeal) then return false end
+    if not (okHeal and type(healer) == 'table') then return false end
+    --[[
+        deps 0.5.0 resolves this release's manifest (lib/vstorage/manifest.lua)
+        against every other installed mod's: missing, stale and incompatible
+        libraries are repaired, and a library another mod needs older is left
+        alone. It falls back to the missing-files-only heal below when no
+        manifest for this version can be had (a working copy).
+    ]]
+    if healer.sync then
+        return healer.sync{
+            label        = shortName:upper(),
+            mod          = 'vstorage',
+            version      = scriptVersion,
+            manifestUrls = {
+                'https://gitlab.com/akacross/vstorage/-/raw/main/lib/vstorage/manifest.lua',
+                'https://gitlab.com/akacross/vstorage/-/raw/v' .. scriptVersion .. '/lib/vstorage/manifest.lua',
+            },
+            files        = OWN_FILES,
+            baseUrl      = LIB_URL,
+            markerDir    = getWorkingDirectory() .. '\\config\\vstorage',
+            reinstallUrl = 'https://gitlab.com/akacross/vstorage/-/releases',
+            reload       = function() thisScriptRef:reload() end,
+        }
+    end
+    if not healer.selfHeal then return false end
     return healer.selfHeal{
         label        = shortName:upper(),
         files        = OWN_FILES,
@@ -1612,6 +1659,38 @@ function sampev.onConnectionRejected() driverM.forget() end
 local FLUSH_EVERY = 10.0
 local lastFlush = 0
 
+-- Window anchors are plain ImVec2 values, so moving a window does not pass
+-- through the config widgets' save path. Watch both VST windows and persist
+-- once the user has stopped moving them instead of writing once per frame.
+local WINDOW_SAVE_AFTER = 0.75
+local windowPositionWatch = {
+    Storage = {x = Windows.positions.Storage.x, y = Windows.positions.Storage.y},
+    Settings = {x = Windows.positions.Settings.x, y = Windows.positions.Settings.y},
+    dirtyAt = nil,
+}
+
+local function watchWindowPositions()
+    local changed = false
+    local positions = {
+        Storage = Windows.positions.Storage,
+        Settings = Windows.positions.Settings,
+    }
+    for name, pos in pairs(positions) do
+        local saved = windowPositionWatch[name]
+        if pos.x ~= saved.x or pos.y ~= saved.y then
+            saved.x, saved.y = pos.x, pos.y
+            changed = true
+        end
+    end
+
+    local now = os.clock()
+    if changed then windowPositionWatch.dirtyAt = now end
+    if windowPositionWatch.dirtyAt and now - windowPositionWatch.dirtyAt >= WINDOW_SAVE_AFTER then
+        windowPositionWatch.dirtyAt = nil
+        cfg:save()
+    end
+end
+
 local function flushStorage()
     if not storageM.dirty() then return end
     local now = os.clock()
@@ -1924,6 +2003,7 @@ function main()
         updateAutoVisibility()
         pollKeybinds()
         flushStorage()
+        watchWindowPositions()
     end
 end
 
