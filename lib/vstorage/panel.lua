@@ -46,9 +46,9 @@
     faces and separate scale multipliers. Two surfaces, two modules.
 ]]
 
-local M = { _VERSION = '0.2.0' }
+local M = { _VERSION = '0.2.1' }
 
-local imgui       = require('mimgui')
+local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
 local imgui_funcs = require('akacross.imgui_funcs')
 local uiM         = require('akacross.ui')

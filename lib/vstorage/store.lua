@@ -53,9 +53,9 @@
     and no MoonLoader at all.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
 
-local cjc = require('carbJsonConfig')
+local cjc = require('akacross.carbJsonConfig')  -- the fork; see its header
 
 local deps = {
     root      = nil,          -- config/vstorage/ , with a trailing separator

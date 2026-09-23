@@ -1,6 +1,6 @@
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.3")
+script_version("0.1.4")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -58,7 +58,7 @@ local DEPENDENCIES = {
     {name = 'moonloader',           var = 'moonloader'},
     {name = 'ffi',                  var = 'ffi'},
     {name = 'bit',                  var = 'bit'},
-    {name = 'mimgui',               var = 'imgui'},
+    {name = 'akacross.mimgui',               var = 'imgui'},
     {name = 'game.keys',            var = 'gkeys'},
     {name = 'samp.events',          var = 'sampev'},
     {name = 'vkeys'},                                    -- VK_* globals, a load side effect
@@ -68,8 +68,10 @@ local DEPENDENCIES = {
     {name = 'akacross.config',      var = 'configM'},
     {name = 'akacross.window',      var = 'windowM'},
     {name = 'akacross.cursor',      var = 'cursorM'},
+    {name = 'akacross.notifications', var = 'notification'},
     {name = 'akacross.keybinds',    var = 'keybindsM'},
     {name = 'akacross.imgui_funcs', var = 'imgui_funcs'},
+    {name = 'akacross.font_atlas',  var = 'fontAtlasM'},
     {name = 'akacross.interface',   var = 'interfaceM'}, -- the shared UI-scale tab
     {name = 'akacross.source',      var = 'sourceM'},    -- the acquisition registry
     {name = 'akacross.dialog',      var = 'dialogM'},    -- one owner per logical dialog
@@ -101,12 +103,16 @@ local DEPENDENCIES = {
 ]]
 local LIB_URL = 'https://gitlab.com/akacross/vstorage/-/raw/main/lib/'
 local OWN_FILES = {
-    'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua',
+    'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua', 'akacross/carbJsonConfig.lua',
     'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/dialog.lua',
-    'akacross/functions.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
-    'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/scale.lua',
+    'akacross/notifications.lua',
+    'akacross/functions.lua', 'akacross/font_atlas.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
+    'akacross/hotkeys.lua', 'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/scale.lua',
     'akacross/source.lua', 'akacross/style.lua', 'akacross/ui.lua',
     'akacross/window.lua',
+    'akacross/overlay_client.lua', 'akacross/overlay_host.lua',
+    'akacross/overlay_queue.lua', 'akacross/overlay_painter.lua',
+    'akacross/overlay_windows.lua',
     'vstorage/driver.lua', 'vstorage/panel.lua', 'vstorage/settings.lua',
     'vstorage/state.lua', 'vstorage/storage.lua', 'vstorage/store.lua',
     'vstorage/source/hrp.lua', 'vstorage/source/prp.lua',
@@ -115,7 +121,7 @@ local OWN_FILES = {
 -- BOOTSTRAP: fetch the healer itself, if the healer is what is missing.
 -- deps.selfHeal repairs lib/, and it lives in lib/akacross/deps.lua, so it is
 -- the one file it cannot restore - and it is exactly the file a partial
--- extraction drops. Twelve lines of natives, then reload. This is the only
+-- extraction drops. This native-only stage then reloads. It is the only
 -- part that cannot be shared, because it is what makes the shared thing
 -- loadable. See lib/akacross/deps.lua.
 local function bootstrapDeps()
@@ -126,10 +132,10 @@ local function bootstrapDeps()
     local probe = io.open(path, 'rb')
     local text = probe and probe:read('*a') or ''
     if probe then probe:close() end
-    -- Present AND able to resolve release manifests (deps 0.5.0 `sync`). An
+    -- Present AND able to run the shared entry startup (deps 0.8.0 `prepare`). An
     -- older copy is replaced at most once per script version: the marker stops
     -- a branch still serving the old file from being refetched every launch.
-    if text:find('function deps.sync', 1, true) then return false end
+    if text:find('function deps.prepare', 1, true) then return false end
     if #text > 0 then
         local markerDir = getWorkingDirectory() .. '\\config\\vstorage'
         local mf = io.open(markerDir .. '\\.depsboot', 'rb')
@@ -175,106 +181,60 @@ if bootstrapDeps() then
 end
 
 --[[
-    SELF-HEAL, through akacross.deps.
-
-    This was ~80 lines here, and the same ~80 lines in four other entries. The
-    implementation is deps.selfHeal now; what stays is the only part that was
-    ever per-mod - which files, from where, and where to put the loop-guard
-    marker.
-
-    SOFT-REQUIRED, and it has to be: deps.lua is itself one of the files a
-    broken install may be missing, so a healer that cannot be loaded simply
-    does not run. That is the honest answer rather than a fallback copy, which
-    is what the five copies were.
+    Everything after the stage-zero fetch is shared by deps.prepare. Only the
+    release data remains here: dependencies, URLs, paths, version and reload.
 ]]
-local function selfHeal()
-    local okHeal, healer = pcall(require, 'akacross.deps')
-    if not (okHeal and type(healer) == 'table') then return false end
-    --[[
-        deps 0.5.0 resolves this release's manifest (lib/vstorage/manifest.lua)
-        against every other installed mod's: missing, stale and incompatible
-        libraries are repaired, and a library another mod needs older is left
-        alone. It falls back to the missing-files-only heal below when no
-        manifest for this version can be had (a working copy).
-    ]]
-    if healer.sync then
-        return healer.sync{
-            label        = shortName:upper(),
-            mod          = 'vstorage',
-            version      = scriptVersion,
-            manifestUrls = {
-                'https://gitlab.com/akacross/vstorage/-/raw/main/lib/vstorage/manifest.lua',
-                'https://gitlab.com/akacross/vstorage/-/raw/v' .. scriptVersion .. '/lib/vstorage/manifest.lua',
-            },
-            files        = OWN_FILES,
-            baseUrl      = LIB_URL,
-            markerDir    = getWorkingDirectory() .. '\\config\\vstorage',
-            reinstallUrl = 'https://gitlab.com/akacross/vstorage/-/releases',
-            reload       = function() thisScriptRef:reload() end,
-        }
-    end
-    if not healer.selfHeal then return false end
-    return healer.selfHeal{
-        label        = shortName:upper(),
-        files        = OWN_FILES,
-        baseUrl      = LIB_URL,
-        markerDir    = getWorkingDirectory() .. '\\config\\vstorage',
-        reinstallUrl = 'https://gitlab.com/akacross/vstorage/-/releases',
-        reload       = function() thisScriptRef:reload() end,
-    }
+local okDeps, deps = pcall(require, 'akacross.deps')
+if not (okDeps and type(deps) == 'table' and deps.prepare) then
+    print('[VSTORAGE] cannot start - lib/akacross/deps.lua is unavailable')
+    return
 end
-if selfHeal() then
+local modules, depReport, repairing = deps.prepare{
+    label        = shortName:upper(),
+    mod          = 'vstorage',
+    version      = scriptVersion,
+    manifestUrls = {
+        'https://gitlab.com/akacross/vstorage/-/raw/main/lib/vstorage/manifest.lua',
+        'https://gitlab.com/akacross/vstorage/-/raw/v' .. scriptVersion .. '/lib/vstorage/manifest.lua',
+    },
+    files        = OWN_FILES,
+    baseUrl      = LIB_URL,
+    markerDir    = getWorkingDirectory() .. '\\config\\vstorage',
+    reinstallUrl = 'https://gitlab.com/akacross/vstorage/-/releases',
+    reload       = function() thisScriptRef:reload() end,
+    dependencies = DEPENDENCIES,
+}
+if repairing then
     function main() wait(-1) end
     return
 end
-
--- akacross.deps is OPTIONAL: deleting lib/akacross/deps.lua must never stop a
--- script loading (docs/SHARED_RUNTIME.md).
-local modules, depReport
-local okDeps, deps = pcall(require, 'akacross.deps')
-if okDeps and type(deps) == 'table' and deps.load then
-    modules, depReport = deps.load(DEPENDENCIES, {label = shortName:upper()})
-else
-    modules, depReport = {}, {ok = true, missing = {}}
-    for _, dep in ipairs(DEPENDENCIES) do
-        local ok, result = pcall(require, dep.name)
-        if ok and result then
-            modules[dep.var] = result
-        elseif dep.required ~= false then
-            depReport.ok = false
-            depReport.missing[#depReport.missing + 1] = dep.name
-        end
-    end
-    if not depReport.ok then
-        print(("[%s] cannot start - missing required module(s): %s")
-            :format(shortName:upper(), table.concat(depReport.missing, ", ")))
-    end
-end
 if not depReport.ok then return end
 
-local imgui       = modules.imgui
-local gkeys       = modules.gkeys
-local sampev      = modules.sampev
-local scaleM      = modules.scaleM
-local configM     = modules.configM
-local windowM     = modules.windowM
-local cursorM     = modules.cursorM
-local keybindsM   = modules.keybindsM
-local imgui_funcs = modules.imgui_funcs
-local interfaceM  = modules.interfaceM
-local sourceM     = modules.sourceM
-local dialogM     = modules.dialogM
-local uiM         = modules.uiM
-local rpM         = modules.rpM
-local claimsM     = modules.claimsM
-local storageM    = modules.storageM
-local storeM      = modules.storeM
-local driverM     = modules.driverM
-local panelM      = modules.panelM
-local settingsM   = modules.settingsM
-local stateM      = modules.stateM
-local sourceHrpM  = modules.sourceHrpM
-local sourcePrpM  = modules.sourcePrpM
+local imgui         = modules.imgui
+local gkeys         = modules.gkeys
+local sampev        = modules.sampev
+local scaleM        = modules.scaleM
+local configM       = modules.configM
+local windowM       = modules.windowM
+local cursorM       = modules.cursorM
+local notification  = modules.notification
+local keybindsM     = modules.keybindsM
+local imgui_funcs   = modules.imgui_funcs
+local fontAtlasM    = modules.fontAtlasM
+local interfaceM    = modules.interfaceM
+local sourceM       = modules.sourceM
+local dialogM       = modules.dialogM
+local uiM           = modules.uiM
+local rpM           = modules.rpM
+local claimsM       = modules.claimsM
+local storageM      = modules.storageM
+local storeM        = modules.storeM
+local driverM       = modules.driverM
+local panelM        = modules.panelM
+local settingsM     = modules.settingsM
+local stateM        = modules.stateM
+local sourceHrpM    = modules.sourceHrpM
+local sourcePrpM    = modules.sourcePrpM
 
 local new = imgui.new
 
@@ -522,7 +482,7 @@ local function migrateFromAutobind()
     ]]
     local probe = {Vehicles = {}}
     local okProbe, err = pcall(function()
-        require('carbJsonConfig').load(path, probe)
+        require('akacross.carbJsonConfig').load(path, probe)
     end)
     if not okProbe then
         print(("[%s] could not read autobind's storage list: %s")
@@ -584,13 +544,7 @@ local cfg = configM.open('vstorage')
         -- Lists must replace, not merge, or a rebound key accumulates - but
         -- clear ONLY the binds the file will restore, or a bind added in a
         -- later version loads with no keys at all.
-        clear = function(t, raw)
-            for name, bind in pairs(t) do
-                if type(bind) == 'table' and raw:find('"' .. name .. '"', 1, true) then
-                    bind.Keys, bind.Types = {}, {}
-                end
-            end
-        end
+        clear = keybindsM.clearSaved,
     })
 
 --[[
@@ -962,11 +916,6 @@ dialogM.register('vehicleStorage', {
 local UI_FONT_PX = 14.0
 local SMALL_RATIO = 8.0 / 14.0
 
-fontData = {
-    menu    = {size = new.float(scaleM.font(UI_FONT_PX)), ptr = nil},
-    overlay = {size = new.float(scaleM.font(UI_FONT_PX)), ptr = nil},
-    xsmall  = {size = new.float(scaleM.font(UI_FONT_PX * SMALL_RATIO)), ptr = nil},
-}
 local FONT_ORDER = {'menu', 'overlay', 'xsmall'}
 
 --- The window's pixel size: the resolution factor (so it grows on a bigger
@@ -976,18 +925,11 @@ local function overlayFontPx()
     return math.max(8, UI_FONT_PX * scaleM.auto() * VStorage.OverlayScale[0])
 end
 
-local function measureFonts()
-    fontData.menu.size[0]    = scaleM.font(UI_FONT_PX)
-    fontData.overlay.size[0] = overlayFontPx()
-    fontData.xsmall.size[0]  = math.max(8, overlayFontPx() * SMALL_RATIO)
-end
-
 local fontPaths = {
     getWorkingDirectory() .. '\\resource\\fonts\\SamsungSans-Medium.ttf',
     getFolderPath(0x14) .. '\\trebucbd.ttf', -- CSIDL_FONTS, autobind's fallback
 }
-local fontDefaultPath, fontBakedFactor
-local fontRebuildDisabled = false
+local fontDefaultPath
 
 --[[
     Merge the Font Awesome glyphs into the atlas, immediately after the text
@@ -999,29 +941,34 @@ local fontRebuildDisabled = false
     into the font added last, so this must be called after each
     AddFontFromFileTTF, at that font's size, every time the atlas is built.
 ]]
-local function mergeIconFont(sizePx)
-    if not uiM.available then return end
-    imgui_funcs.loadFontIcons(true, sizePx, uiM.minRange, uiM.maxRange, uiM.iconFont)
-end
+local bakeFonts
+fontData, bakeFonts = fontAtlasM.faceSet{
+    newFloat = new.float,
+    order = FONT_ORDER,
+    sizes = {
+        menu = function() return scaleM.font(UI_FONT_PX) end,
+        overlay = overlayFontPx,
+        xsmall = function() return math.max(8, overlayFontPx() * SMALL_RATIO) end,
+    },
+    path = function() return fontDefaultPath end,
+    after = function(_, _, size)
+        if uiM.available then
+            imgui_funcs.loadFontIcons(true, size, uiM.minRange, uiM.maxRange, uiM.iconFont)
+        end
+    end,
+}
 
 -- Forward declaration: commitUIScale rebuilds the window sizes and is defined
 -- before the registry exists. Without this it resolves `windows` as a nil
 -- global and silently skips the resize.
 local windows
 
-local function bakeFonts()
-    local fonts = imgui.GetIO().Fonts
-    measureFonts()
-    for _, key in ipairs(FONT_ORDER) do
-        local f = fontData[key]
-        if fontDefaultPath then
-            f.ptr = fonts:AddFontFromFileTTF(fontDefaultPath, f.size[0])
-        else
-            f.ptr = fonts:AddFontDefault()
-        end
-        mergeIconFont(f.size[0])
-    end
-end
+local fontAtlas = fontAtlasM.new{
+    imgui = imgui,
+    scale = scaleM,
+    label = shortName:upper(),
+    build = bakeFonts,
+}
 
 --[[
     Re-bake the atlas at the current factor so text is crisp rather than a
@@ -1034,29 +981,7 @@ end
     the game.
 ]]
 local function rebuildFontAtlas()
-    if fontRebuildDisabled then
-        if fontBakedFactor then
-            imgui.GetIO().FontGlobalScale = scaleM.get() / fontBakedFactor
-        end
-        return
-    end
-    local ok, err = pcall(function()
-        imgui.InvalidateFontsTexture()
-        imgui.GetIO().Fonts:Clear()
-        bakeFonts()
-        imgui.CreateFontsTexture()
-    end)
-    if ok then
-        fontBakedFactor = scaleM.get()
-        imgui.GetIO().FontGlobalScale = 1.0 -- baked at the exact factor: crisp
-    else
-        fontRebuildDisabled = true
-        if fontBakedFactor then
-            imgui.GetIO().FontGlobalScale = scaleM.get() / fontBakedFactor
-        end
-        print(("[%s] font atlas rebuild failed, fell back to FontGlobalScale: %s")
-            :format(shortName:upper(), tostring(err)))
-    end
+    return fontAtlas:rebuild()
 end
 
 local function buildScaledConstants()
@@ -1081,14 +1006,12 @@ imgui.OnInitialize(function()
     scaleM.recompute(Settings.uiScale[0])
     local okDpi, d = pcall(function() return imgui.GetDpiScale() end)
     scaleM.setDpi(okDpi and d or 1.0)
-    fontBakedFactor = scaleM.get()
+    fontAtlas:seed()
     -- Explicit, not inherited: mimgui's own init sets FontGlobalScale to the
     -- DPI scale under scaling modes 1 and 2.
     imgui.GetIO().FontGlobalScale = 1.0
 
-    for _, path in ipairs(fontPaths) do
-        if doesFileExist(path) then fontDefaultPath = path break end
-    end
+    fontDefaultPath = fontAtlasM.firstExisting(fontPaths)
     if not fontDefaultPath then
         print(("[%s] no usable font found; the window will draw with the default face")
             :format(shortName:upper()))
@@ -1168,6 +1091,25 @@ windows:add('Storage', {
     dragging = new.bool(false),
     titlebarHeight = new.int(-1),
     overlay = new.bool(true),
+    --[[
+        ROLE_WINDOW, NOT ROLE_OVERLAY, even though `overlay` above is true.
+        The two are different questions - `overlay` is title chrome, `role` is
+        focus and input policy - and this window answers them differently, the
+        same way fastmap's FastMap does.
+
+        ROLE_OVERLAY ORs in NoMouseInputs (akacross.window OVERLAY_FOCUS_FLAGS),
+        which takes the whole window out of ImGui's hover and click dispatch.
+        Every control in here is a Button: the per-row status cell that spawns
+        the vehicle, and the pin / lock / enter corner buttons. Under
+        NoMouseInputs none of them can ever return true - and since `dragging`
+        starts false and the PIN BUTTON IS ITS ONLY WRITER, the window could
+        not even be unpinned and moved. Passive chrome is what ROLE_OVERLAY is
+        for; this is a panel you click.
+
+        Escape is unaffected: with no `escape` field the registry falls back to
+        allowCursor, which is false here, so this window still never takes it.
+    ]]
+    role = windowM.ROLE_WINDOW,
     allowCursor = new.bool(false),
     --[[
         WIDTH ONLY. The height is measured from the row count every frame, in
@@ -1225,7 +1167,6 @@ windows:add('Storage', {
     clamp handles anything smaller.
 ]]
 local SETTINGS_DESIGN = {w = 640, h = 700}
-local settingsBody = imgui.ImVec2(0, 0)
 
 -- ---------------------------------------------------------------------------
 -- The status card
@@ -1401,18 +1342,6 @@ local function rebindWindowConfig()
     end
 end
 
---- Height for a tab body: measured, never guessed. GetContentRegionAvail is
---- already past the title and tab bar inside a tab item, so the only thing to
---- reserve is one button row plus the padding under it.
-local function bodySize()
-    local avail = imgui.GetContentRegionAvail()
-    local st = imgui.GetStyle()
-    local footer = imgui.GetFrameHeightWithSpacing() + st.ItemSpacing.y + st.WindowPadding.y
-    settingsBody.x = 0
-    settingsBody.y = math.max(avail.y - footer, scaleM.i(120))
-    return settingsBody
-end
-
 windows:add('Storage Settings', {
     open = Windows.states.Settings,
     pos = Windows.positions.Settings,
@@ -1428,6 +1357,7 @@ windows:add('Storage Settings', {
     dragging = new.bool(true),
     titlebarHeight = new.int(30),
     overlay = new.bool(false),
+    role = windowM.ROLE_WINDOW,
     allowCursor = new.bool(true),
     sizer = function(size)
         size.x = scaleM.i(SETTINGS_DESIGN.w)
@@ -1437,24 +1367,13 @@ windows:add('Storage Settings', {
     draw = function()
         styleM.card(CARD)
 
-        if imgui.BeginTabBar("##vstTabs") then
-            for _, tab in ipairs(TABS) do
-                if imgui.BeginTabItem(tab.label) then
-                    if imgui.BeginChild("##vstBody_" .. tab.id, bodySize(), false) then
-                        tab.draw()
-                    end
-                    imgui.EndChild()
-                    imgui.EndTabItem()
-                end
-            end
-            imgui.EndTabBar()
-        end
+        styleM.tabBodies("##vstTabs", "##vstBody_", TABS, styleM.tabBodySize)
 
         -- Footer outside every child, so it cannot be scrolled away from.
         imgui.Separator()
         if imgui.Button("Save") then
             cfg:save()
-            formattedAddChatMessage("Settings saved.", clr_REALGREEN)
+            notification.Notification(scriptName, "Settings saved.", "success", 5.0)
         end
         imgui.SameLine()
         if imgui.Button("Reset to defaults") then
@@ -1475,7 +1394,7 @@ windows:add('Storage Settings', {
             Windows.states.Settings[0] = true
             uiScaleDirty = true
             windows:buildSizes()
-            formattedAddChatMessage("Settings reset to defaults.", clr_YELLOW)
+            notification.Notification(scriptName, "Settings reset to defaults.", "warn", 6.0)
         end
         imgui.SameLine()
         if imgui.Button("Close") then Windows.states.Settings[0] = false end
@@ -1592,12 +1511,16 @@ function(player)
     if storage and Windows.states.Storage[0] then
         panelM.measure(storage.size)
     end
+    notification.RenderNotifications()
     windows:render()
+    notification.RenderModalNotifications()
 end)
 
 cursorM.setup{guards = {spawned = false}}
 cursorM.attach(mainFrame)
 windows:attachCursor(cursorM, scriptName)
+windows:attachLayers(scriptName)
+notification.AttachCursor(cursorM, scriptName)
 
 -- ---------------------------------------------------------------------------
 -- Server messages
@@ -1738,14 +1661,6 @@ local keyFunctions = {
     Refetch = function() resetStorage() end,
 }
 
--- Longest chord first, so a two-key bind cannot be shadowed by a one-key one.
-local bindOrder = {}
-for name in pairs(Keybinds) do bindOrder[#bindOrder + 1] = name end
-table.sort(bindOrder, function(a, b) return #Keybinds[a].Keys > #Keybinds[b].Keys end)
-
-local BIND_DEBOUNCE = 0.1
-local lastFired = {}
-
 --[[
     Key capture for the Keybinds tab. onWindowMessage is the only place a press
     arrives exactly once, with its virtual-key code, before the game acts on
@@ -1753,7 +1668,7 @@ local lastFired = {}
     fire its action on the press that bound it.
 ]]
 function onWindowMessage(msg, wparam, lparam)
-    -- Escape closes the top menu instead of opening the game's pause screen.
+    -- Escape closes the focused menu instead of opening the game's pause screen.
     if windowM.escapeKey(msg, wparam, lparam) then return end
 
     -- WM_KEYDOWN / WM_SYSKEYDOWN only: KEYUP would bind on release, and CHAR
@@ -1765,37 +1680,21 @@ function onWindowMessage(msg, wparam, lparam)
         if not checkChatDialogScoreboardConsolePause(true, true, false, true, false) then
             return
         end
-        if keybindsM.isCapturing() and keybindsM.captureKey(wparam) then
+        if keybindsM.captureMessage(msg, wparam) then
             consumeWindowMessage(true, false)
         end
     end
 end
 
-local function pollKeybinds()
-    if keybindsM.isCapturing() then return end
-    -- All five guards: typing in chat, a dialog, the scoreboard, the SAMPFUNCS
-    -- console and the pause menu all mean the keypress belongs to something
-    -- else.
-    if not checkChatDialogScoreboardConsolePause(true, true, true, true, true) then
-        return
-    end
-    local now = os.clock()
-    for _, name in ipairs(bindOrder) do
-        local bind = Keybinds[name]
-        if bind.Toggle[0] and #bind.Keys > 0 and #bind.Types > 0 and keycheck(bind) then
-            if not lastFired[name] or (now - lastFired[name]) >= BIND_DEBOUNCE then
-                local fn = keyFunctions[name]
-                if fn then
-                    local ok, err = pcall(fn)
-                    if not ok then
-                        print(("[%s] bind %s error: %s"):format(shortName:upper(), name, tostring(err)))
-                    end
-                end
-                lastFired[name] = now
-            end
-        end
-    end
-end
+local pollKeybinds = keybindsM.poller(Keybinds, keyFunctions, {
+    allow = function()
+        return not keybindsM.isCapturing()
+            and checkChatDialogScoreboardConsolePause(true, true, true, true, true)
+    end,
+    report = function(name, err)
+        print(("[%s] bind %s error: %s"):format(shortName:upper(), name, tostring(err)))
+    end,
+})
 
 -- ---------------------------------------------------------------------------
 -- The window's own visibility
