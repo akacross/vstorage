@@ -27,7 +27,7 @@
     writes the stale value back.
 ]]
 
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.2' }
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -256,21 +256,19 @@ local function renderPreview()
     imgui.PopStyleColor(2)
 end
 
-local function renderWindow()
-    --[[
-        THE PREVIEW GOES FIRST, above the controls rather than under them.
-
-        Every knob on this tab changes how that box looks, and a preview below
-        four sections is off the bottom of a 440px body - you adjust a colour,
-        see nothing happen, and have to scroll to check. At the top it shares
-        the first screen with Border size, Rounding and Padding, which are the
-        three that most need watching while they move.
-    ]]
+--[[
+    The preview has a tab of its own. On the Window tab it made that tab the
+    tallest in the menu, so the whole menu was sized for it and every other
+    tab carried ~160px of dead space under its last row.
+]]
+local function renderPreviewTab()
     styleM.section('Preview')
-    renderPreview()
     imgui.TextDisabled('The real window, drawn by the same code, at the menu scale.')
     imgui.Spacing()
+    renderPreview()
+end
 
+local function renderWindow()
     styleM.section('Appearance')
 
     styleM.labelled('Border size')
@@ -335,6 +333,7 @@ end
 M.TABS = {
     {id = 'storage', label = 'Storage', draw = renderStorage},
     {id = 'window',  label = 'Window',  draw = renderWindow},
+    {id = 'preview', label = 'Preview', draw = renderPreviewTab},
 }
 
 return M

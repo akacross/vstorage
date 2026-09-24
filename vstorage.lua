@@ -1,6 +1,6 @@
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.4")
+script_version("0.1.5")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -1153,20 +1153,17 @@ windows:add('Storage', {
 -- Settings window
 -- ---------------------------------------------------------------------------
 --[[
-    Tall enough for the Window tab to show its preview AND the controls that
-    change it without scrolling - which is the whole reason the preview sits at
-    the top of that tab. 560 left Colors half off the bottom; 640 left the
-    Border row there, so this is re-measured rather than trusted.
+    Sized by the Storage tab, the tallest now that the preview has a tab of its
+    own: three sections, the explanatory lines and the reset row come to about
+    425px of body at 1.00x, measured in moondev. The window around it (title,
+    status card, tab strip, footer) is another ~180px, so 610 fits Storage
+    exactly; 618 leaves ~20px between its last row and the footer line.
 
-    Measured against the Window tab specifically. Storage carries dead space
-    below its last button as a result: the preview is 160px of fixed height
-    that only one tab pays for, and splitting it out would defeat the reason it
-    is on the same tab as the sliders it previews.
-
-    Still well inside the sizer's 0.92-of-screen clamp at 1280x800, and the
-    clamp handles anything smaller.
+    It was 700 while the Window tab carried the 160px preview on top of its
+    controls, and every other tab paid for that in dead space. Still well
+    inside the sizer's 0.92-of-screen clamp at 1280x800.
 ]]
-local SETTINGS_DESIGN = {w = 640, h = 700}
+local SETTINGS_DESIGN = {w = 640, h = 618}
 
 -- ---------------------------------------------------------------------------
 -- The status card
