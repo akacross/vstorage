@@ -56,7 +56,13 @@
         -- main loop:  sources:tick(os.clock())
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
+-- The default for this library's `log` option: the script's logger
+-- (akacross.log, level read from each line's words), or print without it.
+local DEFAULT_LOG do
+    local ok, logM = pcall(require, 'akacross.log')
+    DEFAULT_LOG = (ok and type(logM) == 'table' and logM.scope) and logM.scope('source').line or print
+end
 
 -- 5.2 name, present in game only because MoonLoader builds LuaJIT with
 -- LUAJIT_ENABLE_LUA52COMPAT. Resolved once so this module does not care.
@@ -75,7 +81,7 @@ function M.new(opts)
     opts = opts or {}
     return setmetatable({
         label     = opts.label or 'source',
-        log       = opts.log or print,
+        log       = opts.log or DEFAULT_LOG,
         sources   = {},     -- id -> impl
         order     = {},     -- registration order, for listing
         active    = nil,

@@ -1,6 +1,6 @@
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.5")
+script_version("0.1.6")
 script_authors("akacross")
 script_url("https://akacross.net/")
 
@@ -69,6 +69,7 @@ local DEPENDENCIES = {
     {name = 'akacross.window',      var = 'windowM'},
     {name = 'akacross.cursor',      var = 'cursorM'},
     {name = 'akacross.notifications', var = 'notification'},
+    {name = 'akacross.log', var = 'logM'},
     {name = 'akacross.keybinds',    var = 'keybindsM'},
     {name = 'akacross.imgui_funcs', var = 'imgui_funcs'},
     {name = 'akacross.font_atlas',  var = 'fontAtlasM'},
@@ -76,6 +77,7 @@ local DEPENDENCIES = {
     {name = 'akacross.source',      var = 'sourceM'},    -- the acquisition registry
     {name = 'akacross.dialog',      var = 'dialogM'},    -- one owner per logical dialog
     {name = 'akacross.ui',          var = 'uiM'},
+    {name = 'akacross.login',       var = 'loginM'},
     {name = 'akacross.rp',          var = 'rpM'},        -- mute + identity, derived locally
     {name = 'akacross.style'},                           -- required by the settings panel
     {name = 'akacross.claims',      var = 'claimsM', required = false},
@@ -105,9 +107,9 @@ local LIB_URL = 'https://gitlab.com/akacross/vstorage/-/raw/main/lib/'
 local OWN_FILES = {
     'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua', 'akacross/carbJsonConfig.lua',
     'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/dialog.lua',
-    'akacross/notifications.lua',
+    'akacross/notifications.lua', 'akacross/log.lua',
     'akacross/functions.lua', 'akacross/font_atlas.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
-    'akacross/hotkeys.lua', 'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/scale.lua',
+    'akacross/hotkeys.lua', 'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/login.lua', 'akacross/textdraw.lua', 'akacross/scale.lua',
     'akacross/source.lua', 'akacross/style.lua', 'akacross/ui.lua',
     'akacross/window.lua',
     'akacross/overlay_client.lua', 'akacross/overlay_host.lua',
@@ -226,6 +228,7 @@ local sourceM       = modules.sourceM
 local dialogM       = modules.dialogM
 local uiM           = modules.uiM
 local rpM           = modules.rpM
+local loginM        = modules.loginM
 local claimsM       = modules.claimsM
 local storageM      = modules.storageM
 local storeM        = modules.storeM
@@ -235,6 +238,11 @@ local settingsM     = modules.settingsM
 local stateM        = modules.stateM
 local sourceHrpM    = modules.sourceHrpM
 local sourcePrpM    = modules.sourcePrpM
+
+-- The script's logger (akacross.log): errors and warnings to moonloader.log,
+-- info and above to logs\akacross.log as well, shared with the other mods.
+local logM = modules.logM
+local log = logM.setup{name = scriptName}
 
 local new = imgui.new
 
@@ -333,6 +341,7 @@ setChatTag(scriptName)
 ]]
 VStorage = {
     Enabled  = new.bool(true),
+    ReadOnLogin = new.bool(true),
     Menu     = new.bool(true),
     ChatOpen = new.bool(true),
     ChatText = new.bool(false),
@@ -387,7 +396,7 @@ storageM.bind{
     server    = function() return rpM.profileId() end,
     read      = function(server, name) return storeM.read(server, name) end,
     write     = function(server, name, list) return storeM.write(server, name, list) end,
-    log       = print,
+    log       = log.scope('storage').line,
 }
 
 local screenX, screenY = getScreenResolution()
@@ -485,8 +494,7 @@ local function migrateFromAutobind()
         require('akacross.carbJsonConfig').load(path, probe)
     end)
     if not okProbe then
-        print(("[%s] could not read autobind's storage list: %s")
-            :format(shortName:upper(), tostring(err)))
+        log.error("could not read autobind's storage list: %s", tostring(err))
     elseif type(probe.Vehicles) == 'table' then
         local n = storageM.importFlat(probe.Vehicles, AUTOBIND_SOURCE_SERVER)
         if n > 0 then moved[#moved + 1] = ('%d character list(s)'):format(n) end
@@ -526,8 +534,7 @@ local function migrateFromAutobind()
     end
 
     if #moved > 0 then
-        print(("[%s] migrated from autobind: %s")
-            :format(shortName:upper(), table.concat(moved, ', ')))
+        log.info("migrated from autobind: %s", table.concat(moved, ', '))
     end
 end
 
@@ -557,7 +564,7 @@ storeM.setup{
     root   = cfg.dir,
     exists = doesDirectoryExist,
     mkdir  = createDirectory,
-    log    = print,
+    log    = log.scope('store').line,
 }
 
 --[[
@@ -589,8 +596,7 @@ local function migrateOwnLayout()
 
     local n = storageM.importNested(held)
     if n > 0 then
-        print(("[%s] moved %d character list(s) into config/vstorage/<server>/")
-            :format(shortName:upper(), n))
+        log.info("moved %d character list(s) into config/vstorage/<server>/", n)
     end
     -- Rewrite without the field. Unconditional on having found one: getting
     -- here at all means the file still carries it.
@@ -664,7 +670,7 @@ if claimsM then
     claimsM.claim('vstorage.commands', 'vstorage.window')
     local taken = claimsM.deferring('vstorage.commands')
     if taken then
-        print(("[%s] %s owns vstorage.commands; standing down"):format(shortName:upper(), taken))
+        log.info("%s owns vstorage.commands; standing down", taken)
     end
 end
 
@@ -674,6 +680,13 @@ end
 -- arbitrate the /stats request - this mod parses the reply but does not need
 -- to be the one that asks.
 rpM.setup{script = scriptName, claims = claimsM}
+loginM.setup{
+    rp = rpM,
+    log = log.scope('commands'),
+    allowed = function() return stateM.loginActive() end,
+}
+local loginRead
+local loginReadEpoch
 
 -- ---------------------------------------------------------------------------
 -- Server detection
@@ -703,7 +716,7 @@ local function detectServer()
 
     local profile = rpM.attach()
     if profile then
-        print(("[%s] server: %s (%s)"):format(shortName:upper(), profile.name, profile.id))
+        log.info("server: %s (%s)", profile.name, profile.id)
     end
 end
 
@@ -732,7 +745,7 @@ local SOURCE_DEPS = {
         return storageM.mark(status, vehName, fallback)
     end,
     lastIndex = function() return driverM.lastIndex() end,
-    log       = print,
+    log       = log.scope('source').line,
 }
 
 local sources = sourceM.new{label = shortName:upper()}
@@ -787,7 +800,7 @@ driverM.setup{
     send    = sampSendChat,
     respond = sampSendDialogResponse,
     notify  = formattedAddChatMessage,
-    log     = print,
+    log     = log.scope('driver').line,
 }
 
 --[[
@@ -876,6 +889,10 @@ dialogM.register('vehicleStorage', {
         if not VStorage.Enabled[0] then return nil end
         local src = activeSource()
         local result = driverM.handleDialog(d, src, absorb)
+        if loginRead and loginRead.sent and not driverM.busy() then
+            loginM.markDone('vstorage')
+            loginRead = nil
+        end
         --[[
             The renumbering is a SETTING, so undo it here rather than teaching
             the driver about the config. handleDialog returns the decorated
@@ -1013,8 +1030,7 @@ imgui.OnInitialize(function()
 
     fontDefaultPath = fontAtlasM.firstExisting(fontPaths)
     if not fontDefaultPath then
-        print(("[%s] no usable font found; the window will draw with the default face")
-            :format(shortName:upper()))
+        log.warn("no usable font found; the window will draw with the default face")
     end
 
     --[[
@@ -1028,8 +1044,7 @@ imgui.OnInitialize(function()
     rebuildFontAtlas()
 
     if not uiM.available then
-        print(("[%s] icons unavailable - %s; the buttons will use plain letters")
-            :format(shortName:upper(), uiM.unavailableReason() or 'unknown reason'))
+        log.warn("icons unavailable - %s; the buttons will use plain letters", uiM.unavailableReason() or 'unknown reason')
     end
 
     require('akacross.style').apply(ACCENT, ACCENT_DIM)
@@ -1533,12 +1548,30 @@ notification.AttachCursor(cursorM, scriptName)
     been fed before a dialog can be filed.
 ]]
 function sampev.onServerMessage(color, text)
-    rpM.feed(color, text)
+    local key = rpM.feed(color, text)
+    loginM.feedRp(key)
+    if key == 'welcome' then
+        driverM.forget()
+        loginRead, loginReadEpoch = nil, nil
+    end
     if not VStorage.Enabled[0] then return end
     return sources:feedMessage(color, text)
 end
 
+function sampev.onSendCommand(command)
+    if command == '/stats' and not loginM.sendingStats() then loginM.manualStatsSent() end
+end
+
+function sampev.onShowTextDraw(id, data)
+    if type(data) == 'table' then loginM.feedTextDraw(data.text) end
+end
+
+function sampev.onTogglePlayerSpectating(on) stateM.feedSpectating(on) end
+
+function sampev.onSendDialogResponse() loginM.dialogClosed() end
+
 function sampev.onShowDialog(id, style, title, button1, button2, text)
+    loginM.feedDialog()
     return dialogM.dispatch(id, style, title, button1, button2, text)
 end
 
@@ -1550,7 +1583,11 @@ end
     to be dropped immediately, or a request left in flight across a
     disconnection would answer the first dialog seen after the next one.
 ]]
-function sampev.onConnectionRejected() driverM.forget() end
+function sampev.onConnectionRejected()
+    driverM.forget()
+    loginM.reset()
+    loginRead, loginReadEpoch = nil, nil
+end
 
 --[[
     A NEW CHARACTER MEANS A NEW LIST, and the sweep that goes with it.
@@ -1623,9 +1660,18 @@ local lastCharacter = nil
 
 local function watchCharacter()
     local name = storageM.character()
-    if name == lastCharacter then return end
-    lastCharacter = name
-    if not name then return end
+    local epoch = loginM.state().welcomeAt
+    if name == lastCharacter and epoch == loginReadEpoch then return end
+    -- A welcome resets loginM even when this is the same character reconnecting.
+    -- Do not reset it a second time here and throw away that public anchor.
+    if name ~= lastCharacter and lastCharacter and epoch == loginReadEpoch then
+        loginM.feedRp('welcome')
+        epoch = loginM.state().welcomeAt
+    end
+    lastCharacter, loginReadEpoch = name, epoch
+    loginRead = (name and epoch) and {character = name, sent = false} or nil
+    driverM.forget()
+    if not name or not epoch then return end
 
     --[[
         The server despawns personal vehicles when their owner leaves, so every
@@ -1643,9 +1689,35 @@ local function watchCharacter()
 
     local swept = storageM.normalize()
     panelM.invalidate()
-    print(("[%s] %s on %s - %d vehicle(s) held%s"):format(
-        shortName:upper(), name, storageM.serverId(), #storageM.list(),
-        swept > 0 and (', %d reset to Stored'):format(swept) or ''))
+    log.info("%s on %s - %d vehicle(s) held%s", name, storageM.serverId(), #storageM.list(),
+        swept > 0 and (', %d reset to Stored'):format(swept) or '')
+end
+
+--[[
+    One login read, with no resend. A refusal before sending leaves the request
+    armed. Once a command leaves, a missing dialog ends at the shared timeout;
+    clearing its intent matters too, or the next manual dialog would be eaten.
+]]
+local function readOnLogin()
+    if not loginRead then return end
+    if loginRead.sent then
+        if loginM.state().doneAt.vstorage then
+            local intent = driverM.state()
+            if intent.populating and intent.requestId == loginRead.requestId then
+                driverM.clearIntent()
+            end
+            loginRead = nil
+        end
+        return
+    end
+    if not owns('vstorage.commands') or not VStorage.ReadOnLogin[0]
+        or not storageM.ready() or driverM.busy() or not stateM.loginActive()
+        or not loginM.due('vstorage') then return end
+    if refetch(true) then
+        loginRead.sent = true
+        loginRead.requestId = driverM.state().requestId
+        loginM.markSent('vstorage')
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1665,6 +1737,7 @@ local keyFunctions = {
     fire its action on the press that bound it.
 ]]
 function onWindowMessage(msg, wparam, lparam)
+    if msg == 7 then stateM.feedFocus(true) elseif msg == 8 then stateM.feedFocus(false) end
     -- Escape closes the focused menu instead of opening the game's pause screen.
     if windowM.escapeKey(msg, wparam, lparam) then return end
 
@@ -1689,7 +1762,7 @@ local pollKeybinds = keybindsM.poller(Keybinds, keyFunctions, {
             and checkChatDialogScoreboardConsolePause(true, true, true, true, true)
     end,
     report = function(name, err)
-        print(("[%s] bind %s error: %s"):format(shortName:upper(), name, tostring(err)))
+        log.error("bind %s error: %s", name, tostring(err))
     end,
 })
 
@@ -1734,6 +1807,7 @@ local function printUsage(cmd)
     formattedAddChatMessage(("{6BB6E8}/%s [name]{FFFFFF} - the same, by partial vehicle name"):format(cmd))
     formattedAddChatMessage(("{6BB6E8}/%s settings{FFFFFF} - the settings window"):format(cmd))
     formattedAddChatMessage(("{6BB6E8}/%s refetch{FFFFFF} - clear and read the list back"):format(cmd))
+    formattedAddChatMessage(("{6BB6E8}/%s log{FFFFFF} - what vstorage shows in chat"):format(cmd))
 end
 
 local function listMatches(cmd, matches)
@@ -1764,6 +1838,10 @@ local function handleStorageCommand(cmd, params)
 
     local sub = params:lower()
     if sub == 'help' then printUsage(cmd) return end
+    -- `/v log [level|area]`: what vstorage shows in chat (akacross.log). No
+    -- vehicle name starts with "log", and it has to be the whole word.
+    local logArgs = sub:match("^log%f[%A]%s*(.-)%s*$")
+    if logArgs then log.reply(logArgs, ('/%s log'):format(cmd)) return end
     if sub == 'settings' then
         Windows.states.Settings[0] = not Windows.states.Settings[0]
         return
@@ -1876,26 +1954,28 @@ function main()
         for _, cmd in ipairs(COMMANDS) do
             sampRegisterChatCommand(cmd, function(params)
                 local ok, err = pcall(handleStorageCommand, cmd, params)
-                if not ok then print(("[%s] /%s error: %s"):format(shortName:upper(), cmd, tostring(err))) end
+                if not ok then log.error("/%s error: %s", cmd, tostring(err)) end
             end)
         end
         for _, cmd in ipairs(RESET_COMMANDS) do
             sampRegisterChatCommand(cmd, function()
                 local ok, err = pcall(resetStorage)
-                if not ok then print(("[%s] /%s error: %s"):format(shortName:upper(), cmd, tostring(err))) end
+                if not ok then log.error("/%s error: %s", cmd, tostring(err)) end
             end)
         end
-        print(("[%s] ready - /v, /vstorage, /vst, /resetvst, /v settings, /v help")
-            :format(shortName:upper()))
+        log.info("ready - /v, /vstorage, /vst, /resetvst, /v settings, /v help")
     else
-        print(("[%s] another script owns the storage commands; window and dialog only")
-            :format(shortName:upper()))
+        log.info("another script owns the storage commands; window and dialog only")
     end
 
     while true do
         wait(0)
         detectServer()
+        loginM.tick()
+        stateM.tickActivity()
         watchCharacter()
+        loginM.tickStats()
+        readOnLogin()
         updateAutoVisibility()
         pollKeybinds()
         flushStorage()

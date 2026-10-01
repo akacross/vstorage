@@ -53,7 +53,13 @@
 ]]
 
 local dialog = {}
-dialog._VERSION = '0.1.0'
+dialog._VERSION = '0.1.1'
+-- The default for this library's `log` option: the script's logger
+-- (akacross.log, level read from each line's words), or print without it.
+local DEFAULT_LOG do
+    local ok, logM = pcall(require, 'akacross.log')
+    DEFAULT_LOG = (ok and type(logM) == 'table' and logM.scope) and logM.scope('dialog').line or print
+end
 
 --[[
     Local dialog id allocation, 100 ids per mod. A mod shows its own dialogs
@@ -80,7 +86,7 @@ local CLAIM_PREFIX = 'dialog.'
 local state = {
     script = nil,
     claims = nil,
-    log = print,
+    log = DEFAULT_LOG,
     idBase = nil,
     order = {},
     entries = {},

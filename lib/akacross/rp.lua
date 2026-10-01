@@ -66,7 +66,13 @@
 ]]
 
 local rp = {}
-rp._VERSION = '0.2.2'
+rp._VERSION = '0.2.4'
+-- The default for this library's `log` option: the script's logger
+-- (akacross.log, level read from each line's words), or print without it.
+local DEFAULT_LOG do
+    local ok, logM = pcall(require, 'akacross.log')
+    DEFAULT_LOG = (ok and type(logM) == 'table' and logM.scope) and logM.scope('rp').line or print
+end
 
 local CLAIM = 'rp.stats'
 
@@ -158,7 +164,7 @@ rp.profileOrder = {rp.profiles.hrp, rp.profiles.prp, rp.profiles.lrp}
 local state = {
     script = nil,
     profile = rp.profiles.hrp,
-    log = print,
+    log = DEFAULT_LOG,
     clock = os.clock,
     claims = nil,          -- akacross.claims, when available
     mutedUntil = 0,
@@ -210,8 +216,12 @@ function rp.setup(opts)
         if ok and claims then
             state.claims = claims
             pcall(claims.setup, {script = state.script})
-            pcall(claims.claim, CLAIM)
         end
+    end
+    -- Explicitly injected claims need the same registration as soft-required
+    -- claims; without it the standalone wanted/storage states never own stats.
+    if state.claims and type(state.claims.claim) == 'function' then
+        pcall(state.claims.claim, CLAIM)
     end
     return rp
 end

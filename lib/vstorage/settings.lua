@@ -27,7 +27,7 @@
     writes the stale value back.
 ]]
 
-local M = { _VERSION = '0.1.2' }
+local M = { _VERSION = '0.1.3' }
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -114,6 +114,8 @@ local function renderStorage()
         imgui.TextDisabled('Character not identified yet.')
     end
     imgui.Spacing()
+
+    imgui.Checkbox('Read storage once after login', VStorage.ReadOnLogin)
 
     styleM.toggle('Track storage', 'vstEnabled', VStorage.Enabled, 1)
     imgui_funcs.CustomTooltip('Read the storage dialog and keep the list up to date.\n' ..

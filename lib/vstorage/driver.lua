@@ -36,7 +36,7 @@
     writes (see SF.lua), which is why they are spelled out rather than omitted.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
 
 --[[
     Injected, so the machine can be driven without a game. The defaults are the
@@ -81,6 +81,7 @@ local intent = {
     index      = -1,
     lastIndex  = -1,
     fetched    = false,
+    requestId  = 0, -- distinguish a login read from a newer manual intent
 }
 
 --[[
@@ -146,10 +147,15 @@ end
 ]]
 function M.requestList(command)
     if M.busy() then return false end
+    intent.requestId = intent.requestId + 1
     intent.populating = true
     intent.spawning = false
     intent.index = -1
-    deps.send(command)
+    local ok, result = pcall(deps.send, command)
+    if not ok or result == false then
+        M.clearIntent()
+        return false
+    end
     return true
 end
 
@@ -162,11 +168,16 @@ end
 function M.requestSpawn(command, id)
     if M.busy() then return false end
     if type(id) ~= 'number' or id < 0 then return false end
+    intent.requestId = intent.requestId + 1
     intent.spawning = true
     intent.populating = false
     intent.index = id
     intent.lastIndex = id
-    deps.send(command)
+    local ok, result = pcall(deps.send, command)
+    if not ok or result == false then
+        M.clearIntent()
+        return false
+    end
     return true
 end
 
@@ -254,6 +265,7 @@ function M.reset()
     deps.log = print
     intent.populating, intent.spawning = false, false
     intent.index, intent.lastIndex, intent.fetched = -1, -1, false
+    intent.requestId = 0
     return M
 end
 
