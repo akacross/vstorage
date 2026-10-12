@@ -46,7 +46,7 @@
     faces and separate scale multipliers. Two surfaces, two modules.
 ]]
 
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.3.0' }  -- 0.3.0: opts.sample (SAMPLE_ROWS in the live window, rows inert); 0.2.3: the pin is the layout edit's button (tooltips); 0.2.2: comments only - Paraiso dropped
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -276,7 +276,7 @@ function M.title(label)
     --[[
         BUILT FROM WHAT THE SERVER HAS ACTUALLY SAID. Both limits may be nil
         (see storage.setLimits): Horizon's source states 20 slots and 4 out at
-        once, Paraiso's states neither, so the header there reports the two
+        once; a source may state neither (Paraiso's did not), and the header then reports the two
         counts it can derive from the rows and claims no ceiling. Printing
         "slots free: 8" against a capacity that server never mentioned is a
         confident lie, and it is the kind a user acts on.
@@ -484,6 +484,17 @@ local function cornerButton(x, y, icon, fallback, textColor, tooltip, onClick, i
 end
 
 --[[
+    The sample rows: the settings preview draws them when nothing is stored,
+    and so does the live window while it is being placed (opts.sample) - one
+    row per status colour.
+]]
+M.SAMPLE_ROWS = {
+    {id = 0, vehicle = 'Sultan',          status = 'Spawned',   location = 'Idlewood'},
+    {id = 1, vehicle = 'Hotring Racer B', status = 'Stored',    location = 'Marina'},
+    {id = 2, vehicle = 'Sandking',        status = 'Impounded', location = 'Verdant Meadows'},
+}
+
+--[[
     render(opts) - the whole window body.
 
     opts.label       the header's name
@@ -492,6 +503,10 @@ end
                      click cannot queue a second dialog
     opts.rows        draw these instead of the live list (the settings preview)
     opts.inert       draw the controls but swallow every click and tooltip
+    opts.sample      the live window being placed with nothing real to show:
+                     SAMPLE_ROWS, each row's click and tooltip swallowed (a
+                     sample row must never send /v), "- sample" in the header;
+                     the corner buttons stay live
 
     `inert` is what lets the settings panel show the REAL window rather than a
     mock-up of it. A drawing that is merely similar drifts the first time
@@ -540,8 +555,8 @@ function M.render(opts)
             local pinned = not deps.dragging[0]
             cornerButton(x, buttonY, 'MAP_PIN', '+',
                 pinned and M.colors.pinOff or M.colors.pinOn,
-                not opts.inert and (pinned and 'Click to unpin the window and allow dragging.'
-                    or 'Click to pin the window in place.') or nil,
+                not opts.inert and (pinned and 'Click to edit the layout: move this window, scroll to resize it.'
+                    or 'Click to finish editing the layout.') or nil,
                 not opts.inert and function()
                     deps.dragging[0] = not deps.dragging[0]
                     imgui_funcs.resetCurrentWindowDragging()
@@ -565,7 +580,8 @@ function M.render(opts)
         overprinting.
     ]]
     local usable = math.max(avail.x - strip, scaleM.f(60))
-    local title  = fitText(M.title(opts.label), usable)
+    local title  = fitText(opts.sample and ((opts.label or 'Vehicle Storage') .. ' - sample')
+        or M.title(opts.label), usable)
     cursorAt.x = originX + math.max(0, (usable - imgui_funcs.calcTextSize(title).x) / 2)
     cursorAt.y = originY
     imgui.SetCursorPos(cursorAt)
@@ -619,7 +635,8 @@ function M.renderTable(opts)
 
     -- The settings preview passes its own rows; everything else draws what is
     -- actually stored.
-    local list = opts.rows or storageM.list()
+    local list = opts.rows or (opts.sample and M.SAMPLE_ROWS) or storageM.list()
+    local inertRows = opts.inert or opts.sample
     if #list == 0 then
         imgui.Spacing()
         imgui.PushStyleColor(imgui.Col.Text, M.colors.location)
@@ -676,14 +693,14 @@ function M.renderTable(opts)
             status .. '##vstRow' .. (opts.idTag or '') .. index,
             M.colors.buttonBg, M.colors.buttonHover, M.colors.buttonActive,
             deps.colorOf(status))
-        if not opts.inert and imgui.IsItemHovered() then
+        if not inertRows and imgui.IsItemHovered() then
             imgui_funcs.CustomTooltip(('Slot %d - click to take out or store your %s.')
                 :format(slot, entry.vehicle or 'vehicle'))
         end
         -- Refused rather than queued: a second request while one is in flight
         -- is a second dialog, and the response to it lands against the menu
         -- the first one opened.
-        if clicked and not opts.inert and opts.canSpawn ~= false then deps.spawn(entry.id) end
+        if clicked and not inertRows and opts.canSpawn ~= false then deps.spawn(entry.id) end
 
         imgui.SameLine(originX + S.col.vehicle)
         cell(fitText(entry.vehicle or '', S.col.location - S.col.vehicle - S.colGap),

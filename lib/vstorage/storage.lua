@@ -17,7 +17,7 @@
     ----------------------------------------------------
     autobind held `VehicleStorage.Vehicles[playerName]`, a flat map, because it
     only ever ran on Horizon. Two servers make that wrong in a way that is
-    quiet and expensive: the same character name on Paraiso would inherit
+    quiet and expensive: the same character name on another server would inherit
     Horizon's slots, and slot 7 there is a different car.
 
     So a list belongs to a (server, character) pair - and it lives in a FILE OF
@@ -53,7 +53,7 @@
     "1." first must not be answered by typing 0.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }  -- 0.1.1: comments only - Paraiso dropped
 
 --[[
     The statuses this mod knows, and what each means for the two questions

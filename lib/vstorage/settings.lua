@@ -27,7 +27,7 @@
     writes the stale value back.
 ]]
 
-local M = { _VERSION = '0.1.3' }
+local M = { _VERSION = '0.1.4' }  -- 0.1.4: SAMPLE_ROWS are panel's
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -199,11 +199,8 @@ end
     Real vehicles win when there are any: the point of a preview is to show
     YOUR window, and no invented row is as convincing as your own Sultan.
 ]]
-local SAMPLE_ROWS = {
-    {id = 0, vehicle = 'Sultan',          status = 'Spawned',   location = 'Idlewood'},
-    {id = 1, vehicle = 'Hotring Racer B', status = 'Stored',    location = 'Marina'},
-    {id = 2, vehicle = 'Sandking',        status = 'Impounded', location = 'Verdant Meadows'},
-}
+-- panel's: the live window shows the same rows while it is being placed
+local SAMPLE_ROWS = panelM.SAMPLE_ROWS
 
 local previewSize = imgui.ImVec2(0, 0)
 local noBackground = imgui.ImVec4(0, 0, 0, 0)

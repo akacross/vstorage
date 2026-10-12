@@ -26,7 +26,7 @@
 
     WHAT IS SERVER-SPECIFIC HERE: nothing. Matching the dialog, parsing its
     rows and renumbering them are the source's job (lib/vstorage/source/*),
-    because that is the part that differs between Horizon and Paraiso. The
+    because that is the part that differs between servers. The
     intents, the response codes and the ordering are the same everywhere.
 
     THE RESPONSE CODES ARE NOT ARBITRARY. sampSendDialogResponse(id, button,
@@ -36,7 +36,7 @@
     writes (see SF.lua), which is why they are spelled out rather than omitted.
 ]]
 
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.2' }  -- 0.1.2: comments only - Paraiso dropped
 
 --[[
     Injected, so the machine can be driven without a game. The defaults are the

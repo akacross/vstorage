@@ -66,7 +66,7 @@
 ]]
 
 local rp = {}
-rp._VERSION = '0.2.4'
+rp._VERSION = '0.3.0'  -- 0.3.0: Unity Roleplay (urp, a mock with no patterns) replaces Paraiso (prp); 0.2.8: tick() - the attach retry every mod wrote by hand; serverName()
 -- The default for this library's `log` option: the script's logger
 -- (akacross.log, level read from each line's words), or print without it.
 local DEFAULT_LOG do
@@ -102,18 +102,59 @@ rp.profiles.hrp = {
         family = '^Family%:%s*(.-)$',
         lawyerJob = '^Lawyer %[lvl%: (.-)%]$',
     },
+    --[[
+        The other lines of the /stats reply (the org line is orgLine), so the
+        script that asked can hide its own reply from the client - through the
+        chat gate, never by consuming it. Captured 2026-10-03:
+            ___..._ (99 underscores, opening and closing the reply)
+            Name - (Level: 5) - (Playing hours: 385) - (Gender: ...) ...
+            (Total wealth: $...) - (Cash: $...) - (Bank balance: $...) ...
+            (Respect points: 380/24 [$15,000]) - (Upgrades: 0) - ...
+            (Crimes: 71) - (Arrests: 7) - (Wanted Level: 0) - ...
+            (Rope: 3) - (Cigars: 0) - (Sprunk: 10) - ...
+    ]]
+    statsLines = {
+        '^____________________+$',
+        ' %- %(Level: .-%) %- %(Playing hours: ',
+        '^%(Total wealth: ',
+        '^%(Respect points: ',
+        '^%(Crimes: ',
+        '^%(Rope: ',
+    },
 }
 
-rp.profiles.prp = {
-    id = 'prp',
-    name = 'Paraiso Roleplay',
-    -- The welcome line says "Paraiso Gaming" while the server name says
-    -- "Paraiso Roleplay"; the shared word is what detect() matches on.
-    match = 'Paraiso',
-    statsCommand = '/stats',
-    muted = rp.profiles.hrp.muted, -- same pattern and wait time.
-    welcome = {pattern = '^Welcome to Paraiso Gaming, (.-)%.$'},
-    orgLine = rp.profiles.hrp.orgLine,
+--[[
+    Unity Roleplay is a MOCK - recognised, and nothing else yet.
+
+    Unity runs NGG's script (Next Generation Gaming). Horizon started from NGG
+    too, but runs Horizon Gaming's own script now, and Paraiso and Lawless run
+    different ones again - so none of their lines are Unity's, and nothing
+    here is inherited from any of them. Not even the mute line
+    Lawless carries over. A pattern copied from another server either never
+    matches, or matches and derives a WRONG identity, and the second is the
+    one nobody notices.
+
+    What is here is what is known without a capture: the name to recognise.
+    Every group feed() reads is absent, so this profile derives nothing and a
+    mod on Unity runs on its "server known, no data" path. Each group is
+    filled in from a capture off the live server, one at a time:
+
+      muted         the auto-mute line, and how long to wait it out
+      welcome       the login line that names the character (also what tells
+                    akacross.login a session started)
+      orgLine       the /stats line with the faction or family and the rank
+      statsLines    the rest of the /stats reply, so the asking script can
+                    hide its own request
+      statsCommand  only with orgLine: nil means akacross.login sends nothing,
+                    because a reply nobody can read or hide is just noise in
+                    the player's chat
+]]
+rp.profiles.urp = {
+    id = 'urp',
+    name = 'Unity Roleplay',
+    -- "Unity Roleplay [ENG]", and "Unity Roleplay [Restarting for
+    -- Maintenance]" during a restart; hitinformer.servers matches the same text.
+    match = 'Unity Roleplay',
 }
 
 --[[
@@ -138,7 +179,7 @@ rp.profiles.lrp = {
         The one pattern that IS carried over, and only because autobind had it
         before this profile existed: with no lrp profile, Lawless ran Horizon's,
         so it had mute detection. The wording is SA-MP boilerplate that Paraiso
-        shares verbatim, so keeping it preserves what worked and costs nothing
+        shared verbatim, so keeping it preserves what worked and costs nothing
         if Lawless words it differently - an unmatched pattern is the same as
         no pattern.
 
@@ -158,7 +199,7 @@ rp.profiles.lrp = {
     Appending a profile here is what makes it detectable - `rp.profiles.x`
     alone only makes it selectable by hand.
 ]]
-rp.profileOrder = {rp.profiles.hrp, rp.profiles.prp, rp.profiles.lrp}
+rp.profileOrder = {rp.profiles.hrp, rp.profiles.urp, rp.profiles.lrp}
 
 -- ------------------------------------------------------------------- state
 local state = {
@@ -227,11 +268,16 @@ function rp.setup(opts)
 end
 
 function rp.profile() return state.profile end
+--- The command that asks for /stats, or nil on a profile that cannot read the
+--- reply yet (urp) - akacross.login sends nothing then.
 function rp.statsCommand() return state.profile.statsCommand end
 function rp.profileId() return state.profile.id end
 
 --- True once the profile was decided rather than defaulted to.
 function rp.detected() return state.profileKnown end
+--- The server name attach() last read (colour tags stripped), or nil before
+--- the connection completes - also when no profile matched it.
+function rp.serverName() return state.serverName end
 
 -- --------------------------------------------------------------- detection
 --[[
@@ -271,7 +317,7 @@ end
     tests cover the interesting half without a game.
 
     nil rather than a default on no match: the caller has to be able to tell
-    "this is Paraiso" from "I have no idea what this is", because the second
+    "this is Unity" from "I have no idea what this is", because the second
     case should leave whatever profile is already in place alone.
 ]]
 function rp.detect(serverName)
@@ -343,6 +389,9 @@ function rp.attach(opts)
     if type(getName) ~= 'function' then return nil end
     local okName, name = pcall(getName)
     if not okName or type(name) ~= 'string' or name == '' then return nil end
+    -- kept even when no profile matches: "connected to a server rp does not
+    -- know" is an answer too (hitinformer.servers reads it)
+    state.serverName = name:gsub('{%x%x%x%x%x%x}', '')
 
     local profile = rp.detect(name)
     if not profile then
@@ -359,12 +408,32 @@ function rp.attach(opts)
 end
 
 --[[
+    tick() - the main loop's half of server detection, the same in every mod.
+
+    attach() can only succeed once the connection is up (the server name is
+    empty before that), so every mod retried it - keybinds once a second in
+    main, vstorage, wanted and hud each through a private detectServer with
+    its own throttle and log line. This is that retry: once a second until a
+    profile is known, then nothing. -> the profile the call attached, or nil.
+]]
+local ATTACH_RETRY = 1.0
+function rp.tick()
+    if state.profileKnown then return nil end
+    local now = os.clock()
+    if state.lastAttach and now - state.lastAttach < ATTACH_RETRY then return nil end
+    state.lastAttach = now
+    local profile = rp.attach()
+    if profile then state.log(('akacross.rp: server %s (%s)'):format(profile.name, profile.id)) end
+    return profile
+end
+
+--[[
     onProfile(fn) - called with (profile) whenever the live profile changes.
 
     Fires IMMEDIATELY on registration if the profile is already known, so a
     listener registered after detection is not left waiting for a change that
     has already happened. It stays quiet while the profile is merely the
-    default, so a mod on Paraiso is never handed 'hrp' first and made to undo
+    default, so a mod on Unity is never handed 'hrp' first and made to undo
     work it should not have done.
 ]]
 function rp.onProfile(fn)
@@ -430,6 +499,30 @@ end
 function rp.needsStats() return state.wantStats end
 
 --[[
+    resume(nickname): this script loaded after the welcome line went by (a
+    reload mid-session). The name comes from the game instead (Name_Surname,
+    shown by the welcome as "Name Surname"); org, mode and lawyer still come
+    from the next /stats reply, so it is wanted again.
+]]
+function rp.resume(nickname)
+    if type(nickname) == 'string' and nickname ~= '' then
+        state.identity.name = (nickname:gsub('_', ' '))
+    end
+    state.wantStats = true
+end
+
+--- Is this one of the lines of a /stats reply? False on a profile that has
+--- not captured them (only the org line is known there), so nothing is hidden.
+function rp.isStatsLine(text)
+    local p = state.profile
+    if type(text) ~= 'string' or not p.statsLines then return false end
+    for _, pattern in ipairs(p.statsLines) do
+        if text:find(pattern) then return true end
+    end
+    return p.orgLine ~= nil and text:match(p.orgLine.pattern) ~= nil
+end
+
+--[[
     ownsStats() -> bool
 
     Exactly one live script should send the command. Resolution is claims':
@@ -475,7 +568,9 @@ local function feedUnsafe(color, text)
     if p.welcome then
         local name = text:match(p.welcome.pattern)
         if name then
-            state.identity.name = name
+            -- A script loaded earlier may recolour the name (autobind greys
+            -- it). That is display, not identity: storage is keyed by this.
+            state.identity.name = name:gsub('{%x%x%x%x%x%x}', '')
             state.wantStats = true
             return 'welcome'
         end
@@ -548,6 +643,8 @@ function rp.reset()
     state.profileListeners = {}
     state.profileKnown = false
     state.attachReported = false
+    state.lastAttach = nil
+    state.serverName = nil
     -- The profile is a derived fact too, and it used to survive reset() purely
     -- because every test re-passed one through setup{}. A test that does not
     -- then inherits the previous test's server, which is the sort of ordering

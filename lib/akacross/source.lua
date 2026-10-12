@@ -4,7 +4,7 @@
     WHAT A SOURCE IS
 
     One server's answer to how this client LEARNS something. Horizon answers
-    /wanted in chat; Paraiso publishes the same data as a textdraw and has no
+    /wanted in chat; Paraiso published the same data as a textdraw and had no
     command at all. Everything downstream of that difference - the list, the
     expiry sweep, the formatter, the overlay, the settings panel - is identical
     either way, so acquisition is the one thing that has to vary and this is
@@ -42,8 +42,8 @@
     INERT IS THE FAILURE MODE. With nothing selected - an unknown server, or a
     known one this mod has no source for yet - feedMessage suppresses nothing
     and tick sends nothing. That is deliberately not "fall back to the first
-    registered source": running Horizon's source on Paraiso means sending a
-    command that server does not have, every eight seconds, forever.
+    registered source": running Horizon's source on another server means
+    sending a command it may not have, every eight seconds, forever.
 
     USAGE
 
@@ -56,7 +56,7 @@
         -- main loop:  sources:tick(os.clock())
 ]]
 
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.2' }  -- 0.1.2: comments only - Unity, not Paraiso, as the second server
 -- The default for this library's `log` option: the script's logger
 -- (akacross.log, level read from each line's words), or print without it.
 local DEFAULT_LOG do
@@ -173,7 +173,7 @@ end
 function Set:current() return self.active end
 
 --- The id that was asked for, which is NOT the same question as current():
---- "we are on Paraiso and have nothing for it" has to be distinguishable from
+--- "we are on Unity and have nothing for it" has to be distinguishable from
 --- "nobody has told us where we are" for a panel to say anything useful.
 function Set:requested() return self.wanted end
 
@@ -231,7 +231,7 @@ end
 --[[
     From sampev.onSendCommand. A source needs this when the SERVER's state can
     be changed by the user typing the same command it uses - Paraiso's wanted
-    panel is a toggle, so a hand-typed command flips it and the source's idea
+    panel was a toggle, so a hand-typed command flipped it and the source's idea
     of whether the panel is up goes stale.
 ]]
 function Set:feedCommand(command)

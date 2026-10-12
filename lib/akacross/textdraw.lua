@@ -14,8 +14,8 @@
                           codes and all
 
     None of them is about the same feature, which is what makes this runtime
-    work rather than mod work (docs/WANTED_SOURCES.md). A fourth is coming:
-    Paraiso publishes its wanted list as a textdraw, with no command behind it.
+    work rather than mod work (docs/WANTED_SOURCES.md). A fourth was Paraiso's
+    wanted list, published as a textdraw with no command behind it.
 
     TWO MECHANICS, AND NEITHER IS COMPLETE ALONE
 
@@ -37,7 +37,7 @@
     a game, so a caller normally passes nothing; the tests pass a fake pool.
 ]]
 
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.2.2' }  -- 0.2.2: comments only - Paraiso's panel is history
 -- The default for this library's `log` option: the script's logger
 -- (akacross.log, level read from each line's words), or print without it.
 local DEFAULT_LOG do
@@ -237,7 +237,7 @@ end
 
     Text and box are separate. A textdraw with a box draws a filled rectangle
     behind the glyphs, and zeroing the letter size does nothing to it - the
-    Paraiso wanted panel is built from one boxed row of text and a 2x91 box
+    Paraiso wanted panel was built from one boxed row of text and a 2x91 box
     used as a rule, so hiding only the text would leave a black slab and a
     white line on screen.
 

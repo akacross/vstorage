@@ -17,13 +17,15 @@
     All entry points contain errors, including injected natives and callbacks.
     Requiring this module never calls a native or installs an event handler.
 ]]
-local M = {_VERSION = '0.1.0'}
+local M = {_VERSION = '0.1.4'}  -- 0.1.4: sends no /stats on a profile without a stats command (urp)
 local C = {
     SETTLE_AFTER_SPAWN = 2.0, -- Outdoors: allow a loading textdraw to arrive after spawn.
     SETTLE_AFTER_OBJECTS_LOADED = 1.5, -- Let streaming finish after the loaded announcement.
     MIN_GAP = 3.0, -- Space login commands and wait after dialogs close.
     STATS_REPLY_TIMEOUT = 8.0, -- Wait for the org line before retrying or giving up.
     STATS_MAX_ATTEMPTS = 2, -- One initial request and at most one unanswered retry.
+    STATS_REPLY_LINES = 8, -- Two rules around six data lines (rp.isStatsLine).
+    RESUME_OWNER_WAIT = 6.0, -- Loaded mid-session, not the owner: wait this long for someone else's /stats.
     VST_AFTER_STATS = 3.0, -- Leave room after the stats reply before reading storage.
     VST_FALLBACK_AFTER_READY = 12.0, -- Permit storage when no org line parses.
     VST_REPLY_TIMEOUT = 8.0, -- Reserve time for storage's one-shot dialog response.
@@ -117,8 +119,41 @@ local function storageDueAt()
     return math.max(earliest, (s.statsRetrySlotAt or s.statsSlotAt) + C.MIN_GAP)
 end
 
+--[[
+    Loaded mid-session (a reload, or MoonLoader reloading every script): the
+    welcome line went by before this state existed, and everything here waits
+    for one - the /stats request, the identity, the storage read, the first
+    /wanted. Detected once, on the first look at the game: already connected
+    AND spawned. A script loaded at the login screen sees no spawn and takes
+    the normal path. The name comes from the game; org and lawyer from /stats.
+]]
+local looked = false
+local function localName()
+    if opts.nickname then return opts.nickname() end
+    local ok, name = pcall(function()
+        local found, id = sampGetPlayerIdByCharHandle(PLAYER_PED)
+        if found then return sampGetPlayerNickname(id) end
+    end)
+    return ok and name or nil
+end
+local function resume()
+    M.reset()
+    local t = now()
+    s.welcomeAt, s.pending, s.resumed = t, true, true
+    -- Already standing in the world: no spawn settle or loading wait.
+    s.spawned, s.spawnedAt = true, t - C.SETTLE_AFTER_SPAWN
+    local name = localName()
+    if opts.rp and type(opts.rp.resume) == 'function' then pcall(opts.rp.resume, name) end
+    log('debug', 'login: loaded mid-session as %s; asking /stats again', tostring(name))
+    notify('welcome')
+end
+
 function M.tick()
     local connected = native('gamestate', 'sampGetGamestate') == 3
+    if not looked then
+        looked = true
+        if connected and native('spawned', 'sampIsLocalPlayerSpawned') and not s.welcomeAt then resume() end
+    end
     if not connected then
         if s.connected or s.welcomeAt then M.reset() end
         return
@@ -162,6 +197,20 @@ function M.tick()
     if s.manualStatsAt and now() - s.manualStatsAt >= C.STATS_REPLY_TIMEOUT then
         s.manualStatsAt = nil
         notify('timeout')
+        --[[
+            Someone else's /stats stood in for ours, but its reply never
+            reached this state: a script loaded before us hid it (PE-MENU
+            hides the replies to its own login /stats). Without the org line
+            wanted never learns the lawyer job and never lists anyone, so ask
+            once ourselves. By now that script has usually finished with it.
+        ]]
+        if s.manualStoodIn and not s.doneAt.stats and not s.reasked then
+            s.pending, s.reasked = true, true
+            log('debug', 'login: a /stats sent elsewhere was never answered here; asking again')
+        end
+    end
+    if s.ownReply and now() - s.ownReply.at >= C.STATS_REPLY_TIMEOUT then
+        s.ownReply = nil -- never hide a late or partial reply forever
     end
     if s.statsInFlight and now() - s.statsInFlight >= C.STATS_REPLY_TIMEOUT then
         s.statsInFlight = nil
@@ -202,6 +251,7 @@ function M.markSent(step)
     s.sentAt[step], s.lastLoginSendAt = t, t
     if step == 'stats' then
         s.attempts, s.statsInFlight = s.attempts + 1, t
+        s.ownReply = {left = C.STATS_REPLY_LINES, at = t}
         log('debug', 'login: stats sent (attempt %d)', s.attempts)
         notify('sent')
     else
@@ -226,9 +276,16 @@ function M.sendingStats() return s.sendingStats == true end
 function M.automaticStats() return s.automaticStats == true end
 function M.blockStats() if s.sendingStats then s.statsBlocked = true end end
 -- User requests before the automatic send satisfy the pending request too.
--- They are observed, never delayed by the login schedule or retried for them.
+-- They are observed, never delayed by the login schedule or retried for them
+-- - unless their reply never reaches this state (see the manual timeout in
+-- tick), which happens when an earlier-loaded script hides it.
 function M.manualStatsSent()
-    s.pending, s.manualStatsAt = false, now()
+    -- Sticky: PE-MENU resends every few seconds, and only the first of those
+    -- found our request still pending.
+    s.manualStoodIn = s.manualStoodIn or s.pending
+    -- Its reply may arrive among ours, and a player who typed /stats wants
+    -- to read it: stop hiding rather than risk hiding theirs.
+    s.pending, s.manualStatsAt, s.ownReply = false, now(), nil
     notify('manual')
 end
 --[[
@@ -243,11 +300,23 @@ function M.sendStats(manual)
     end
     if opts.rp and opts.rp.muted() then return false end
     if not manual and opts.allowed and not opts.allowed() then return false end
-    if not manual and (not opts.rp or not opts.rp.ownsStats() or not M.due('stats')) then return false end
+    --[[
+        Only the owner asks - except a state that loaded mid-session alone: the
+        others already have their identity and nobody will ask for it. It
+        waits for a stand-in first, so reloading every script sends one /stats.
+    ]]
+    local mayAsk = opts.rp and (opts.rp.ownsStats()
+        or (s.resumed and s.welcomeAt and now() - s.welcomeAt >= C.RESUME_OWNER_WAIT))
+    if not manual and (not mayAsk or not M.due('stats')) then return false end
     local send = opts.send or _G.sampSendChat
     if type(send) ~= 'function' then return false end
+    -- A profile with no stats command cannot read the reply (Unity, until it
+    -- is captured): asking would only put an unexplained /stats in chat.
+    local command = '/stats'
+    if opts.rp then command = opts.rp.statsCommand() end
+    if not command then return false end
     s.sendingStats, s.automaticStats, s.statsBlocked = true, not manual, false
-    local ok, result = pcall(send, opts.rp and opts.rp.statsCommand() or '/stats')
+    local ok, result = pcall(send, command)
     s.sendingStats, s.automaticStats = false, false
     if not ok or result == false or s.statsBlocked then return false end
     if manual then M.manualStatsSent() else M.markSent('stats') end
@@ -255,6 +324,22 @@ function M.sendStats(manual)
     return true
 end
 function M.tickStats() return M.sendStats(false) end
+
+--[[
+    ownStatsLine(text) -> bool: is this a line of the reply to the login /stats
+    THIS state sent? The caller hides it from the client through the chat gate
+    only - never by returning false, which would starve every script after it
+    of the org line (the PE-MENU bug in reverse). Needs rp.isStatsLine; a
+    profile without captured lines answers false and nothing is hidden.
+]]
+function M.ownStatsLine(text)
+    if not s.ownReply then return false end
+    local rp = opts.rp
+    if not rp or type(rp.isStatsLine) ~= 'function' or not rp.isStatsLine(text) then return false end
+    s.ownReply.left = s.ownReply.left - 1
+    if s.ownReply.left <= 0 then s.ownReply = nil end
+    return true
+end
 
 M.reset()
 -- Keep faults inside hooks. Even test injectables can fail; no partial native
