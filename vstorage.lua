@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.7")
+script_version("0.1.8")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/vstorage")
 
@@ -68,6 +68,7 @@ local DEPENDENCIES = {
     {name = 'bit',                  var = 'bit'},
     {name = 'akacross.mimgui',               var = 'imgui'},
     {name = 'game.keys',            var = 'gkeys'},
+    {name = 'akacross.pad',         var = 'pad'},
     {name = 'samp.events',          var = 'sampev'},
     {name = 'vkeys'},                                    -- VK_* globals, a load side effect
     {name = 'akacross.colors',      var = 'colors'},     -- clr_* globals, likewise
@@ -117,13 +118,13 @@ local DEPENDENCIES = {
     install rather than a missing update.
 ]]
 local OWN_FILES = {
-    'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua', 'akacross/carbJsonConfig.lua',
+    'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua', 'akacross/carbJsonConfig.lua', 'akacross/pad.lua',
     'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/dialog.lua',
     'akacross/notifications.lua', 'akacross/log.lua',
     'akacross/functions.lua', 'akacross/font_atlas.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
     'akacross/hotkeys.lua', 'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/login.lua', 'akacross/textdraw.lua', 'akacross/scale.lua',
     'akacross/source.lua', 'akacross/style.lua', 'akacross/ui.lua',
-    'akacross/window.lua',
+    'akacross/window.lua', 'akacross/omp_browser.lua',
     'akacross/chat_gate_client.lua', 'akacross/chat_gate.lua', 'akacross/chat_gate_core.lua',
     'akacross/chat_hook.lua',
     'akacross/overlay_client.lua', 'akacross/overlay_host.lua',
@@ -240,6 +241,7 @@ if not depReport.ok then return end
 
 local imgui         = modules.imgui
 local gkeys         = modules.gkeys
+local pad           = modules.pad
 local sampev        = modules.sampev
 local scaleM        = modules.scaleM
 local configM       = modules.configM
@@ -578,6 +580,10 @@ end
 -- The in-game changelog (META-4), newest first: /v version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.1.8"] = {
+        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
+        "The storage window's enter/exit button presses the key on the next game frame instead of after a 100 ms wait, and does nothing while the game has your controls locked.",
+    },
     ["0.1.7"] = {
         "Paraiso is no longer supported. Unity Roleplay is recognised, and storage tracking stays off there until its dialog has been captured.",
         "Lines it hides from chat are hidden for you only; scripts loaded after it still see them.",
@@ -1407,32 +1413,31 @@ local function colorForStatus(status)
     return STATUS_COLORS.blocked
 end
 
+-- Set by the ImGui callback and consumed by main() on its next game tick.
+-- Injecting from the callback would be one frame too late for GTA controls.
+local enterTogglePending = false
+
+local function enterToggleTick()
+    if not enterTogglePending then return end
+    enterTogglePending = false
+
+    if pad.areControlsDisabled() then return end
+
+    local ped = playerPed
+    local key = isCharInAnyCar(ped)
+        and gkeys.vehicle.EXITVEHICLE
+        or gkeys.player.ENTERVEHICLE
+    pad.setKeyJustDown(key)
+end
+
 panelM.setup{
     spawn = function(id) spawnSlot(id) end,
     lock = function()
         local src = activeSource()
         if src and src.lockCommand then sampSendChat(src.lockCommand) end
     end,
-    --[[
-        Enter or exit the nearest vehicle, by holding the game key for one
-        frame. Moved across from autobind verbatim, including the 100 ms wait:
-        the click that fired this is still being processed by ImGui, and
-        pressing the key in the same frame is eaten.
-    ]]
     toggleEnter = function()
-        lua_thread.create(function()
-            wait(100)
-            local ped = playerPed
-            if not isCharInAnyCar(ped) then
-                setGameKeyState(gkeys.player.ENTERVEHICLE, 255)
-                wait(0)
-                setGameKeyState(gkeys.player.ENTERVEHICLE, 0)
-            else
-                setGameKeyState(gkeys.vehicle.EXITVEHICLE, 255)
-                wait(0)
-                setGameKeyState(gkeys.vehicle.EXITVEHICLE, 0)
-            end
-        end)
+        enterTogglePending = true
     end,
     colorOf = colorForStatus,
     -- the pin reads and writes this as the panel always did: [0] is "editing",
@@ -1860,6 +1865,7 @@ function main()
 
     while true do
         wait(0)
+        enterToggleTick()
         claimSet:tick()   -- claims refresh every 2 s
         rpM.tick()   -- server detection, once a second until a profile is known
         if chatGate then chatGate:pump() end
