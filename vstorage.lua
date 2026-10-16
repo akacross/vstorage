@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.8")
+script_version("0.1.9")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/vstorage")
 
@@ -580,6 +580,9 @@ end
 -- The in-game changelog (META-4), newest first: /v version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.1.9"] = {
+        "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise.",
+    },
     ["0.1.8"] = {
         "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
         "The storage window's enter/exit button presses the key on the next game frame instead of after a 100 ms wait, and does nothing while the game has your controls locked.",
