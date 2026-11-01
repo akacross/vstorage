@@ -1,44 +1,15 @@
 --[[
-    vstorage.storage - the vehicle list, and nothing else.
+    vstorage.storage - the vehicle list: the server-agnostic half (the dialog's
+    shape, its command and slot counts are a source's). No ImGui, no natives,
+    no globals: everything comes through bind(), so the lookup rules ("/v
+    sultan" must not spawn the wrong car) are tested without a game.
 
-    This is the server-AGNOSTIC half of the mod. What a /vst dialog looks like,
-    which command opens it and how many slots a character gets are all facts
-    that belong to a source (lib/vstorage/source/*.lua); what is held, how a
-    status changes, and how a slot is looked up by number or by partial name
-    are the same everywhere and live here.
-
-    NO IMGUI, NO NATIVES, NO GLOBALS REACHED FOR. Everything it cannot derive
-    is injected through bind(), which is what lets the whole model be tested
-    without a game - and the lookup rules are the part most worth testing,
-    because "/v sultan" picking the wrong car is a real vehicle spawned in the
-    wrong place.
-
-    ONE LIST AT A TIME, KEYED BY SERVER AND BY CHARACTER
-    ----------------------------------------------------
-    autobind held `VehicleStorage.Vehicles[playerName]`, a flat map, because it
-    only ever ran on Horizon. Two servers make that wrong in a way that is
-    quiet and expensive: the same character name on another server would inherit
-    Horizon's slots, and slot 7 there is a different car.
-
-    So a list belongs to a (server, character) pair - and it lives in a FILE OF
-    ITS OWN, one per pair, written through vstorage.store. This module holds a
-    small cache of the pairs it has touched this session and knows which of
-    them have unsaved changes; it never opens a file itself. See store.lua for
-    why the list is not in the settings file.
-
-    LAZY, because it has to be. The character name is not known at load - it
-    arrives with the welcome line, seconds after a connect - so there is no
-    moment at startup when the right list could be read. The first read after
-    the name is known is what loads it.
-
-    WHY THE LIST IS PERSISTED AT ALL
-    --------------------------------
-    It is a cache of something the server will happily re-send, so persisting
-    it looks redundant. It is not: the dialog only arrives when /vst is sent,
-    and sending /vst is a visible chat line plus a dialog on screen. Holding
-    the list across a reconnect means the overlay has content in the first
-    second after spawn, before anything has been asked for - which is the
-    moment a user types /v 3.
+    A list belongs to a (server, character) pair, one file each through
+    vstorage.store; this module caches the pairs touched this session and
+    tracks unsaved changes, never opening a file itself. Lazy: the character
+    is known only seconds after a connect. Persisted so the window has
+    content right after spawn, before /vst (a chat line and a dialog) is
+    sent.
 
     An entry:
         id        the SERVER's slot number, 0-based, as it appears in the
@@ -49,26 +20,18 @@
                   Impounded. Sources may add to this set; see STATUSES.
         location  free text
 
-    User-facing slot numbers are id+1 throughout, because a dialog that lists
-    "1." first must not be answered by typing 0.
+    Slot numbers shown to the player are id+1.
 ]]
 
-local M = { _VERSION = '0.1.1' }  -- 0.1.1: comments only - Paraiso dropped
+local M = { _VERSION = '0.1.2' }
 
 --[[
-    The statuses this mod knows, and what each means for the two questions
-    anything downstream actually asks: is the car OUT (so it counts against the
-    spawn cap), and is it SPAWNABLE (so offering to spawn it is not a wasted
-    chat line).
-
-    `persistent` is the third question and it is the one normalize() turns on:
-    does this status outlive the session? Spawned does not - the server
-    despawns personal vehicles when their owner disconnects - while Impounded
-    and Disabled are server-side facts that are still true tomorrow.
-
-    Horizon's six are the set autobind shipped. A source may extend this with
-    addStatus(); it may not remove one, because a status that arrives and is
-    not in the table still has to render - see statusOf().
+    The statuses, and what each means: OUT (counts against the spawn cap),
+    SPAWNABLE (offering a spawn is not a wasted chat line), PERSISTENT
+    (outlives the session: Impounded and Disabled do; Spawned does not - the
+    server despawns personal vehicles on disconnect). A source may extend the
+    set (addStatus), never remove from it; an unknown word still renders
+    (statusOf()).
 ]]
 M.STATUSES = {
     Stored    = {out = false, spawnable = true,  persistent = true},
@@ -79,19 +42,11 @@ M.STATUSES = {
     Impounded = {out = false, spawnable = false, persistent = true},
 }
 
---[[
-    Fallback for a status no source declared. Rendered, counted as neither out
-    nor spawnable - an unknown word must never silently consume a spawn slot -
-    and PERSISTENT, so normalize() leaves it alone rather than rewriting a word
-    it does not understand into "Stored".
-]]
+-- A status no source declared: rendered, neither out nor spawnable (it must not
+-- take a spawn slot), and persistent (normalize() leaves an unknown word alone).
 local UNKNOWN = {out = false, spawnable = false, persistent = true, unknown = true}
 
---[[
-    Injected facts. The defaults are the inert ones: with nothing bound there
-    is no character and therefore no list, so every reader gets an empty table
-    rather than a nil index a frame later.
-]]
+-- Injected facts; the inert defaults mean no character, so an empty list.
 local deps = {
     character = function() return nil end,  -- akacross.rp identity name
     server    = function() return 'hrp' end,-- akacross.rp profileId
@@ -100,41 +55,23 @@ local deps = {
     log       = print,
 }
 
---[[
-    The keys bind() will copy, SPELLED OUT rather than taken from pairs(deps).
-
-    Two of them start nil, so they are not keys of that table - pairs() would
-    skip them and bind{read = ...} would silently do nothing, leaving every
-    list empty and every change unsaved. Every other module here can iterate
-    its own defaults because none of them has a nil one; this one cannot, and
-    the failure is invisible rather than loud.
-]]
+-- The keys bind() copies, spelled out: two start nil, so pairs(deps) would skip
+-- them and bind{read = ...} would do nothing.
 local DEP_KEYS = {'character', 'server', 'read', 'write', 'log'}
 
---[[
-    Server facts, replaced whenever a source is selected.
-
-    EITHER MAY BE NIL, and nil means UNKNOWN rather than zero. Horizon's dialog
-    is a bare list and the numbers come from the server's own rules (20 slots,
-    4 out at once), which is why the source can state them. Paraiso's dialog
-    puts a pair of counts in its title but neither is a limit - they are
-    spawned-over-owned, which the rows already say - so that source declares
-    neither, and the window shows what it knows instead of inventing a ceiling
-    and reporting "slots available" against it.
-]]
+-- Server facts, replaced when a source is selected. Either may be NIL, meaning
+-- unknown (not zero): Horizon states 20 slots and 4 out at once; a source that
+-- states neither gets the counts it can derive and no invented ceiling.
 local limits = {capacity = 20, spawnCap = 4}
 
 --[[
     bind(opts)
-
-    opts.character  function() -> the current character name, or nil
-    opts.server     function() -> an akacross.rp profile id
-    opts.read       function(server, character) -> list | nil
-    opts.write      function(server, character, list) -> bool
-    opts.log        where a failure is reported
-
-    Without read/write the model still works entirely in memory, which is what
-    most of the tests want - a list that is never saved is a testable list.
+        opts.character  function() -> the current character name, or nil
+        opts.server     function() -> an akacross.rp profile id
+        opts.read       function(server, character) -> list | nil
+        opts.write      function(server, character, list) -> bool
+        opts.log        where a failure is reported
+    Without read/write the model works in memory (the tests).
 ]]
 function M.bind(opts)
     for _, key in ipairs(DEP_KEYS) do
@@ -143,20 +80,8 @@ function M.bind(opts)
     return M
 end
 
---[[
-    setLimits(capacity, spawnCap) - how many slots a character has, and how many
-    vehicles may be out at once.
-
-    ASSIGNS UNCONDITIONALLY, including nil. An earlier version kept the old
-    value when handed nil, which meant selecting a source that declares neither
-    silently inherited Horizon's 20 and 4 - so the window would have told a
-    Paraiso user they had "slots available: 8" out of a capacity nothing on
-    that server had ever said.
-
-    Both are only ever used to draw the header. Nothing is refused on them, so
-    a wrong number is cosmetic - but a confidently wrong number is worse than
-    an absent one, which is why the absent case is representable.
-]]
+-- setLimits(capacity, spawnCap): assigned unconditionally, nil included (a
+-- source that states neither must not inherit Horizon's). Header only.
 function M.setLimits(capacity, spawnCap)
     limits.capacity = capacity
     limits.spawnCap = spawnCap
@@ -170,17 +95,14 @@ function M.addStatus(name, spec)
     M.STATUSES[name] = {
         out = spec and spec.out or false,
         spawnable = spec and spec.spawnable or false,
-        -- defaults to NOT persistent, so a source that adds a transient status
-        -- and forgets to say so gets it cleared on reconnect rather than left
-        -- showing a vehicle as out when it is not
+        -- Not persistent by default: an undeclared transient status clears on
+        -- reconnect instead of showing a vehicle as out.
         persistent = spec and spec.persistent or false,
     }
     return M
 end
 
---- What a status word means. Never nil: an unrecognised word still has to be
---- rendered, and returning nil here would put a nil-index one call up in the
---- overlay's per-row loop.
+--- What a status word means; never nil (an unrecognised word still renders).
 function M.statusOf(status)
     return M.STATUSES[status] or UNKNOWN
 end
@@ -188,8 +110,7 @@ end
 -- ---------------------------------------------------------------------------
 -- The store
 -- ---------------------------------------------------------------------------
---- The character whose list is live, or nil. Separated out because "no list"
---- and "an empty list" are different answers and the UI says different things.
+--- The character whose list is live, or nil ("no list" is not "an empty list").
 function M.character()
     local name = deps.character()
     if type(name) ~= 'string' or name == '' then return nil end
@@ -202,14 +123,13 @@ function M.serverId()
 end
 
 --[[
-    The lists this session has touched, keyed "<server>:<character>".
+    The lists this session has touched, keyed "<server>:<character>":
 
       list   the entries
       dirty  changed since the last flush
 
-    A CACHE, not the truth - the files are. It exists because the alternative
-    is a disk read every time the overlay draws a row, and because `dirty`
-    is what lets a write happen on a timer instead of on every chat line.
+    A cache (the files are the truth): no disk read per drawn row, and writes
+    on a timer.
 ]]
 local cache = {}
 
@@ -217,23 +137,15 @@ local function keyFor(server, character)
     return server .. ':' .. character
 end
 
---- ready() - is there somewhere to put a parsed dialog? False before the
---- character name has been learned, which is most of the first few seconds
---- after a connect.
+--- ready() - is there somewhere to put a parsed dialog? False until the
+--- character name is learned.
 function M.ready()
     return M.character() ~= nil
 end
 
---[[
-    entry() -> {list =, dirty =} | nil
-
-    The cache slot for the current pair, loading it from disk on first touch.
-    Nil when there is no character yet - the caller must not write.
-
-    A FAILED OR ABSENT READ STILL CREATES THE SLOT, with an empty list. It has
-    to: without it every access would retry the disk, and a character with no
-    file yet (the normal case for someone new) would hammer it once per frame.
-]]
+-- entry() -> {list =, dirty =} | nil: the current pair's slot, loaded on first
+-- touch; nil without a character (do not write). An absent or failed read still
+-- creates the slot, empty, so a new character does not hit the disk every frame.
 local function entry()
     local name = M.character()
     if not name then return nil end
@@ -259,29 +171,20 @@ local function entry()
     return held
 end
 
---- Mark the current list as changed. Every mutation below goes through this,
---- so there is one place that decides what needs saving.
+--- Mark the current list changed (every mutation goes through this).
 local function touch()
     local e = entry()
     if e then e.dirty = true end
 end
 
---[[
-    list() -> array
-
-    ALWAYS a table, never nil, so every caller can `#list()` and `ipairs` it
-    without a guard. With no character the table is a fresh throwaway that is
-    deliberately NOT cached: writing into it is a no-op that vanishes, which is
-    the correct outcome for a parse that arrived before we knew who we were.
-    Use ready() to tell the two apart.
-]]
+-- list() -> array, never nil. Without a character a throwaway, not cached
+-- (writes into it vanish, correctly). ready() tells them apart.
 function M.list()
     local e = entry()
     return e and e.list or {}
 end
 
---- Drop the current character's list. The refetch is the caller's business -
---- this module never sends anything.
+--- Drop the current character's list (the refetch is the caller's).
 function M.clear()
     local e = entry()
     if not e then return false end
@@ -290,17 +193,8 @@ function M.clear()
     return true
 end
 
---[[
-    flush() -> written
-
-    Persist every list that has changed. Called on a timer, on a character
-    change and at shutdown - never per mutation, because a busy minute is a
-    dozen chat lines and none of them is worth a file write on its own.
-
-    Clears `dirty` only on a SUCCESSFUL write, so a failure (a full disk, a
-    read-only config directory) is retried on the next flush rather than
-    silently dropped.
-]]
+-- flush() -> written: persist every changed list (on a timer, a character change
+-- and shutdown). `dirty` clears only on a successful write, so a failure retries.
 function M.flush()
     if not deps.write then return 0 end
     local n = 0
@@ -319,8 +213,7 @@ function M.flush()
     return n
 end
 
---- Is anything waiting to be written? The main loop reads this before doing
---- any work, so a quiet session never touches the disk at all.
+--- Anything waiting to be written? (A quiet session never touches the disk.)
 function M.dirty()
     for _, e in pairs(cache) do
         if e.dirty then return true end
@@ -328,8 +221,7 @@ function M.dirty()
     return false
 end
 
---- Forget every cached list WITHOUT writing. For tests, and for a reload -
---- anything unsaved should have been flushed first, deliberately.
+--- Forget every cached list without writing (tests, a reload after a flush).
 function M.dropCache()
     cache = {}
     return M
@@ -338,20 +230,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Ingest
 -- ---------------------------------------------------------------------------
---[[
-    absorb(entries) -> count
-
-    Take a source's parse of the storage dialog and merge it in. MERGE, not
-    replace, and that is autobind's behaviour carried over deliberately: the
-    dialog reports a status that is already stale by the time it is read (the
-    server says "Stored" for a car you took out two seconds ago and have not
-    driven yet), while the chat lines this mod also watches are immediate. A
-    wholesale replace would let a slow dialog walk a live status backwards.
-
-    Matched on id AND model name together, exactly as autobind did. Either
-    alone is wrong: ids shift when a vehicle is sold, and a character can own
-    two of the same model.
-]]
+-- absorb(entries) -> count: merge a source's parse of the dialog. Merge, not
+-- replace: the dialog's statuses lag the chat lines, which are immediate.
+-- Matched on id AND model together (ids shift on a sale; two of one model).
 function M.absorb(entries)
     if type(entries) ~= 'table' then return 0 end
     if not M.ready() then return 0 end
@@ -380,33 +261,14 @@ function M.absorb(entries)
             n = n + 1
         end
     end
-    --[[
-        MARKED DIRTY EVEN WHEN NOTHING CHANGED, and that is not sloppiness.
-
-        Being called at all means a storage dialog was read, and "this
-        character owns nothing" is exactly as much a fact as a list of twenty -
-        it is the one that stops the next launch spending a chat line asking
-        again. Gating on `n > 0` made an empty garage indistinguishable from a
-        garage never looked at, so it was never written and never remembered.
-    ]]
+    -- Dirty even with nothing changed: an empty garage, once read, is a fact
+    -- worth remembering (it saves the next launch a chat line).
     touch()
     return n
 end
 
---[[
-    normalize() - the connect-time sweep.
-
-    A vehicle that was Spawned when the client last exited is NOT spawned now:
-    the server despawns personal vehicles when their owner leaves. So on the
-    stats line that tells us who we are, everything transient goes back to
-    Stored - and only the transient ones. Disabled and Impounded are server
-    state that outlives a session and must survive, or the overlay would offer
-    to spawn a car the server will refuse.
-
-    Driven entirely by STATUSES[].persistent rather than autobind's inline
-    "~= Disabled and ~= Impounded" chain, so a source that adds a status says
-    for itself whether the sweep may touch it.
-]]
+-- normalize(): the connect-time sweep. Transient statuses go back to Stored (the
+-- server despawned them); persistent ones stay - STATUSES[].persistent decides.
 function M.normalize()
     if not M.ready() then return 0 end
     local n = 0
@@ -420,21 +282,8 @@ function M.normalize()
     return n
 end
 
---[[
-    setStatus(id, status) -> bool
-
-    `id` is the SERVER slot (0-based), which is what every caller already
-    holds: the command handler took it from a lookup, and the chat handlers
-    take it from vstorage.currentIndex, which was set when the spawn was asked
-    for.
-
-    Looked up BY id rather than by array position. autobind indexed the array
-    with currentIndex+1 and got away with it because its parser numbers entries
-    from 0 in array order, so the two always coincided - until a sold vehicle
-    left a gap, at which point it silently wrote the status onto the wrong car.
-    Falls back to the positional read so behaviour is unchanged when they do
-    coincide, which is the common case.
-]]
+-- setStatus(id, status) -> bool. `id` is the SERVER slot (0-based), looked up by
+-- id (a sold vehicle leaves a gap in positions), positionally as the fallback.
 function M.setStatus(id, status)
     if not M.ready() or type(id) ~= 'number' or id < 0 then return false end
     local list = M.list()
@@ -470,14 +319,8 @@ function M.bySlot(n)
     return nil
 end
 
---[[
-    byName(partial) -> array of entries
-
-    Case-insensitive substring, PLAIN (the 4th argument to find), because a
-    model name can contain a '-' and a user typing one means the character, not
-    a pattern range. Returns every match: the command handler prints them and
-    asks for a slot rather than guessing, since guessing spawns a car.
-]]
+-- byName(partial) -> array of entries: case-insensitive PLAIN substring (a model
+-- name can hold '-'). Every match is returned: the handler asks, never guesses.
 function M.byName(partial)
     local out = {}
     if type(partial) ~= 'string' or partial == '' then return out end
@@ -491,25 +334,12 @@ function M.byName(partial)
 end
 
 --[[
-    resolve(vehName, fallbackId) -> id | nil
-
-    Which slot does a server line refer to?
-
-    THIS IS THE ONE PLACE autobind WAS ACTUALLY WRONG, rather than merely
-    narrow. Its updateVehicleStorage() ignored the model name the message
-    carried and wrote the status onto whatever slot was last requested - so
-    typing `/v 3` and then storing a DIFFERENT car by walking up to it and
-    using the server's own command marked slot 3 as Stored. The car in slot 3
-    stayed on screen as parked and the one actually stored kept showing as out.
-
-    So the name wins when it identifies exactly one row, and the last requested
-    slot is only the fallback - which is all it can be for the four messages
-    that name nothing at all.
-
-    An ambiguous name (two Sultans) resolves to the fallback if the fallback is
-    one of the matches, and to nil otherwise. Nil means "do not write
-    anything": a status on the wrong row is worse than a missing one, because a
-    missing one is corrected by the next fetch and a wrong one is not.
+    resolve(vehName, fallbackId) -> id | nil: which slot a server line means.
+    The name wins when it names exactly one row; the last requested slot is
+    only the fallback (for lines naming nothing, and the player may store
+    another car than the one asked for). Ambiguous (two Sultans): the
+    fallback if it is one of them, else nil - write nothing, since a wrong
+    row is never corrected by the next fetch.
 ]]
 function M.resolve(vehName, fallbackId)
     fallbackId = tonumber(fallbackId)
@@ -524,10 +354,8 @@ function M.resolve(vehName, fallbackId)
             matches[#matches + 1] = held
         end
     end
-    -- Only widen to a substring when nothing matched outright. The server
-    -- writes the model name exactly as it appears in the dialog, so an exact
-    -- hit is the normal case and substring matching is here for the servers
-    -- that decorate it ("Sultan (Personal)").
+    -- A substring only when nothing matched exactly (servers that decorate the
+    -- name, "Sultan (Personal)").
     if #matches == 0 then
         for _, held in ipairs(M.list()) do
             if held.vehicle and held.vehicle:lower():find(needle, 1, true) then
@@ -545,29 +373,16 @@ function M.resolve(vehName, fallbackId)
     return nil
 end
 
---[[
-    mark(status, vehName, fallbackId) -> bool
-
-    resolve() then setStatus(), which is the whole of what a chat handler
-    wants. Returns false when nothing could be attributed, so a caller can say
-    so in the log rather than believing it updated something.
-]]
+-- mark(status, vehName, fallbackId) -> bool: resolve() then setStatus(); false
+-- when nothing could be attributed.
 function M.mark(status, vehName, fallbackId)
     local id = M.resolve(vehName, fallbackId)
     if not id then return false end
     return M.setStatus(id, status)
 end
 
---[[
-    counts() -> out, held, capacity, spawnCap
-
-    `out` is what the header's "[n/4]" shows: vehicles currently away from
-    storage. Derived from the status table rather than a hardcoded word list,
-    so a source that adds a status decides for itself whether it counts.
-
-    The last two may be nil - see the note on `limits`. Callers must treat that
-    as "this server has not said", not as zero.
-]]
+-- counts() -> out, held, capacity, spawnCap. `out` is the header's "[n/4]",
+-- from the status table. The last two may be nil (`limits`): "not said", not 0.
 function M.counts()
     local list = M.list()
     local out = 0
@@ -581,26 +396,12 @@ end
 -- Migration
 -- ---------------------------------------------------------------------------
 --[[
-    importFlat(flat, serverId) -> count
-
-    Fold an autobind-shaped `Vehicles[characterName]` map into this mod's
-    per-character files, under the server id given.
-
-    Only ever 'hrp' in practice: autobind's parser is Horizon's dialog format,
-    so a list in its file could not have come from anywhere else. Passed in
-    rather than assumed so the tests can say so explicitly.
-
-    WRITES STRAIGHT THROUGH, one file per character, rather than filling the
-    cache and waiting for a flush. A migration runs once, at startup, before
-    the character is known - so there is no cache slot for any of these names
-    and no later event that would write them out. It also means a crash between
-    the migration and the first flush cannot lose the import.
-
-    NON-DESTRUCTIVE, and it checks the DISK rather than memory: a character who
-    already has a file here has a newer list than anything autobind wrote at
-    its last exit. Empty lists are skipped - there is nothing to carry, and
-    writing them would claim "this garage is known to be empty" about a
-    character this mod has never seen.
+    importFlat(flat, serverId) -> count: fold an autobind-shaped
+    `Vehicles[characterName]` map into per-character files under serverId
+    (only ever 'hrp': autobind parsed Horizon's dialog). Written straight
+    through (at startup no character is cached, and a crash cannot lose the
+    import). Non-destructive by the DISK: a character with a file here keeps
+    it. Empty lists are skipped.
 ]]
 function M.importFlat(flat, serverId)
     if type(flat) ~= 'table' or not deps.write then return 0 end
@@ -625,15 +426,8 @@ function M.importFlat(flat, serverId)
     return n
 end
 
---[[
-    importNested(byServer) -> count
-
-    The same, for a `Vehicles[serverId][characterName]` map - which is the
-    shape THIS mod used before the split into per-character files. Kept because
-    an install that ran the earlier build has one of those inside its own
-    vstorage.json, and dropping it silently would look exactly like the garage
-    having been wiped by an update.
-]]
+-- importNested(byServer) -> count: the same for `Vehicles[serverId][characterName]`,
+-- this mod's first layout (inside its own vstorage.json).
 function M.importNested(byServer)
     if type(byServer) ~= 'table' then return 0 end
     local n = 0

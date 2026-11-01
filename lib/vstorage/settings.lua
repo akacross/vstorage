@@ -1,33 +1,12 @@
 --[[
-    vstorage.settings - the settings window body.
-
-    Carried over from autobind's renderVehicleStorage (lib/autobind/ui/menus.lua),
-    which was one section of a tab in the big settings window. Same controls,
-    same ranges, same meanings, so the knobs are where a user of autobind
-    expects to find them.
-
-    THE LAYOUT PASS THE OTHER MODS ALREADY HAD. autobind's version was a run of
-    bare imgui.Text headings and SameLine chains with per-widget PushItemWidth
-    values as small as 20 scaled pixels - a DragFloat you had to hit a 20px
-    target to move, three to a row. This uses akacross.style's three helpers
-    exactly as wanted and reports do: section() for a titled divider,
-    labelled() for a fixed label gutter with a uniform control width, and
-    toggle() for On/Off checkboxes on a column grid. Nothing about what the
-    knobs DO changed.
-
-    The two standalone alpha sliders went, as they did in wanted: both colour
-    editors already carry an AlphaBar, so alpha had two widgets - and the extra
-    slider is what forced the cramped rows in the first place.
-
-    SCRATCH BUFFERS ARE MODULE STATE, and that is why resync() exists. ImGui's
-    colour editors want a float[3]/[4] while the config holds an ImVec4, so the
-    buffers are copies - and anything that changes the config behind this
-    panel's back (a factory reset, a config reload) has to push the new values
-    into them, or the next frame draws from stale scratch and the first click
-    writes the stale value back.
+    vstorage.settings - the settings window body, laid out with
+    akacross.style's section(), labelled() and toggle(). The colour editors
+    carry their own AlphaBar. Scratch buffers (the editors want float[3]/[4],
+    the config holds ImVec4) are module state, so anything that changes the
+    config behind this panel - a reset, a reload - must call resync().
 ]]
 
-local M = { _VERSION = '0.1.4' }  -- 0.1.4: SAMPLE_ROWS are panel's
+local M = { _VERSION = '0.1.5' }
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -44,8 +23,8 @@ local bgClr     = new.float[4](0, 0, 0, 0)
 local borderClr = new.float[4](0, 0, 0, 0)
 local padding   = new.float[2](0, 0)
 
---- Where a swatch that pairs with a toggle sits, so the On/Off box and the
---- colour beside it line up down the whole panel. Same x wanted and reports use.
+--- Where a swatch beside a toggle sits, so they line up down the panel (as in
+--- wanted and reports).
 local SWATCH_X = 195
 
 local onSizeChanged   -- optional; set by the entry
@@ -56,13 +35,8 @@ function M.setSizeCallback(fn) onSizeChanged = fn end
 function M.setResetCallback(fn) onResetStorage = fn end
 function M.setSourceRegistry(registry) sources = registry end
 
---[[
-    resync() - pull the config back into the scratch buffers.
-
-    Call after anything this panel did not do itself: a reset, a config
-    reload, a migration. Cheap, so the entry calls it more often than strictly
-    necessary rather than reasoning about which paths need it.
-]]
+-- resync(): pull the config back into the scratch buffers - after a reset, a
+-- reload, a migration. Cheap; called liberally.
 function M.resync()
     bgClr[0], bgClr[1], bgClr[2], bgClr[3] =
         VStorage.BackgroundColor.x, VStorage.BackgroundColor.y,
@@ -80,24 +54,16 @@ end
 local function renderStorage()
     styleM.section('Vehicle storage')
 
-    --[[
-        WHICH SERVER, AND HOW. Without this line "my list is empty" has no
-        answer anywhere in the UI - not whether the mod recognised the server,
-        not whether it has a source for it, not whether that source has read
-        anything yet. Same line wanted's List tab carries, for the same reason.
-    ]]
+    -- Which server, and whether it has a source that has read anything: without
+    -- it "my list is empty" has no answer in the UI.
     if sources then
         imgui.TextDisabled(('Source: %s'):format(sources:describe()))
         imgui.Spacing()
     end
 
-    -- And whose storage, which is the other half of the same question: the
-    -- list is keyed by character, so "empty" on the wrong character is not
-    -- the same problem as "empty" on the right one.
+    -- And whose storage: the list is keyed by character.
     if storageM.ready() then
-        -- Both limits may be nil: a server that has never stated a capacity or
-        -- a spawn cap gets a line about what is held, not one about a ceiling
-        -- this mod made up. See storage.setLimits.
+        -- Either limit may be nil: say what is held, never an invented ceiling.
         local out, held, capacity, spawnCap = storageM.counts()
         if capacity then
             imgui.TextDisabled(('%s - %d of %d slots used, %d out')
@@ -141,14 +107,9 @@ local function renderStorage()
     imgui_funcs.CustomTooltip('Narrower: show it only once what you have typed\n' ..
         'starts with /v, so it appears exactly when you need the slot numbers.')
 
-    --[[
-        These two together are what decides whether the command TOGGLES the
-        window or opens the server dialog, and that is not obvious from either
-        checkbox on its own - so it is stated rather than left to be
-        discovered. With either on, the window shows itself and the command
-        goes to the server; with both off, the command is the only way to see
-        the window.
-    ]]
+    -- Together these decide whether the command toggles the window (both off) or
+    -- opens the server's dialog (either on, the window showing itself): said
+    -- here.
     imgui.Spacing()
     if VStorage.ChatOpen[0] or VStorage.ChatText[0] then
         imgui.TextDisabled('The window opens by itself, so the command opens the')
@@ -170,14 +131,7 @@ local function renderStorage()
     imgui.Separator()
     imgui.Spacing()
     if imgui.Button('Reset all storage settings') then
-        --[[
-            Settings only, and it takes no care to be. The vehicle list used to
-            live in this same config table, so its captured default was empty
-            and this button wiped a user's whole garage - the fix at the time
-            was to hold the table across the call and put it back. The list now
-            lives in its own files (lib/vstorage/store.lua), so there is
-            nothing here for a reset to reach.
-        ]]
+            -- Settings only; the vehicle lists live in their own files.
         VStorage('reset')
         M.resync()
         if onSizeChanged then onSizeChanged() end
@@ -190,34 +144,17 @@ end
 -- ---------------------------------------------------------------------------
 -- Window tab
 -- ---------------------------------------------------------------------------
---[[
-    Rows for the preview when there is nothing stored yet - which is exactly
-    when someone is most likely to be in here setting the thing up, before they
-    have ever opened their storage. A preview of an empty table tells you
-    nothing about the colours you are picking.
-
-    Real vehicles win when there are any: the point of a preview is to show
-    YOUR window, and no invented row is as convincing as your own Sultan.
-]]
--- panel's: the live window shows the same rows while it is being placed
+-- Sample rows for the preview while nothing is stored (when the window is set
+-- up); real vehicles win when there are any. Panel's, shared with the live
+-- window being placed.
 local SAMPLE_ROWS = panelM.SAMPLE_ROWS
 
 local previewSize = imgui.ImVec2(0, 0)
 local noBackground = imgui.ImVec4(0, 0, 0, 0)
 
---[[
-    A live preview of the storage window, drawn by the SAME CODE that draws the
-    real one - panel.render with `inert`, inside a child carrying the config's
-    own background, border, rounding and padding.
-
-    NOT A MOCK-UP, and that distinction is the whole value. A hand-drawn
-    approximation drifts the first time either side is edited, and then the
-    preview is quietly lying about the one thing it exists to show. Sharing the
-    function makes that impossible.
-
-    `inert` swallows every click and tooltip. A preview whose padlock actually
-    sends /pvlock is a trap, and one whose status cells spawn a car is worse.
-]]
+-- A live preview drawn by the same code as the real window (panel.render,
+-- `inert`) in a child with the config's background, border, rounding and
+-- padding - so it cannot drift. `inert` swallows clicks and tooltips.
 local function renderPreview()
     local rows = storageM.list()
     if #rows == 0 then rows = SAMPLE_ROWS end
@@ -235,14 +172,11 @@ local function renderPreview()
     imgui.PushStyleVarFloat(imgui.StyleVar.ChildRounding, VStorage.Rounding[0])
     imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, VStorage.Padding)
 
-    -- border = true, so ChildBorderSize and the Border colour above actually
-    -- draw. A child with border=false ignores both and the outline controls
-    -- would preview as no-ops.
+    -- border = true, or ChildBorderSize and the Border colour preview as no-ops.
     if imgui.BeginChild('##vstPreview', previewSize, true) then
         panelM.render{
             label = 'Vehicle Storage',
-            -- the padlock is per-server; show it here whenever the user has it
-            -- switched on, so the toggle has a visible effect
+            -- The padlock, whenever the user has it on.
             lockLabel = VStorage.ShowLock[0] and 'Lock' or nil,
             rows = {rows[1], rows[2], rows[3]},
             inert = true,
@@ -255,11 +189,7 @@ local function renderPreview()
     imgui.PopStyleColor(2)
 end
 
---[[
-    The preview has a tab of its own. On the Window tab it made that tab the
-    tallest in the menu, so the whole menu was sized for it and every other
-    tab carried ~160px of dead space under its last row.
-]]
+-- The preview has a tab of its own (it would make the Window tab the tallest).
 local function renderPreviewTab()
     styleM.section('Preview')
     imgui.TextDisabled('The real window, drawn by the same code, at the menu scale.')
@@ -280,8 +210,7 @@ local function renderWindow()
     styleM.endLabelled()
     imgui_funcs.CustomTooltip('How rounded the window corners are.')
 
-    -- Two numbers in one control need saying which is which: the first build
-    -- drew a pair of unlabelled boxes both reading 8.
+    -- One control, two numbers: labelled.
     styleM.labelled('Padding X / Y')
     if imgui.SliderFloat2('##vstPadding', padding, 0.0, 20.0, '%.0f px') then
         VStorage.Padding.x, VStorage.Padding.y = padding[0], padding[1]
@@ -290,12 +219,8 @@ local function renderWindow()
     styleM.endLabelled()
     imgui_funcs.CustomTooltip('Space between the window edge and the table inside it.')
 
-    --[[
-        The pivot is the anchor the window is positioned FROM, and it decides
-        which way the window grows. Changing it moves the window, so the size
-        callback reclamps - without that a window pinned to a right-hand pivot
-        can end up anchored off the screen edge.
-    ]]
+    -- The pivot is the anchor the window is placed FROM (which way it grows);
+    -- changing it reclamps, or a right-hand pivot could anchor off screen.
     styleM.labelled('Align')
     if imgui.BeginCombo('##vstAlign', uiM.findPivotIndex(VStorage.Pivot)) then
         for _, pivot in ipairs(uiM.pivotTypes) do
@@ -325,10 +250,7 @@ local function renderWindow()
     imgui_funcs.CustomTooltip('The border colour and its opacity.')
 end
 
---[[
-    The tabs this module owns, in order. The entry appends Keybinds and
-    Interface, because only it holds the bind set and the two scales.
-]]
+-- This module's tabs, in order; the entry appends Keybinds and Interface.
 M.TABS = {
     {id = 'storage', label = 'Storage', draw = renderStorage},
     {id = 'window',  label = 'Window',  draw = renderWindow},

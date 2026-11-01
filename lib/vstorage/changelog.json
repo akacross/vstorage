@@ -1,0 +1,40 @@
+{
+    "entries": [
+        {
+            "version": "0.1.10",
+            "changes": [
+                "The akacross libraries it shares with the other akacross mods now update on their own, as Shared runtime in Interface > Updates: a fix to them no longer waits for a new version of this mod."
+            ]
+        },
+        {
+            "version": "0.1.9",
+            "changes": [
+                "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise."
+            ]
+        },
+        {
+            "version": "0.1.8",
+            "changes": [
+                "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
+                "The storage window's enter/exit button presses the key on the next game frame instead of after a 100 ms wait, and does nothing while the game has your controls locked."
+            ]
+        },
+        {
+            "version": "0.1.7",
+            "changes": [
+                "Paraiso is no longer supported. Unity Roleplay is recognised, and storage tracking stays off there until its dialog has been captured.",
+                "Lines it hides from chat are hidden for you only; scripts loaded after it still see them.",
+                "Settings are no longer lost when you quit with /q.",
+                "A missing or damaged file is repaired from this version's own copy, never a newer one.",
+                "A Menu key you can bind to open this window (unbound by default).",
+                "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /v update installs it. Checking at startup is off by default.",
+                "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
+                "A key you have just bound no longer fires on the same press that bound it.",
+                "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
+                "The storage window moves and resizes only while you edit the layout: its pin button, Interface tab > Edit layout or Edit all mods, or /layout. Drag to move, scroll over it to resize, Escape or Done to finish.",
+                "While the settings window is open or you edit the layout, the storage window shows even when closed, with sample vehicles when nothing is stored (they cannot be clicked), so you can place it.",
+                "/v version shows this list."
+            ]
+        }
+    ]
+}

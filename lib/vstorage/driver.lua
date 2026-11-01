@@ -1,15 +1,8 @@
 --[[
     vstorage.driver - the request/response state machine around the storage
-    dialog.
-
-    THE SHAPE OF THE FEATURE, and the reason it needs a state machine at all:
-    the server has exactly one way to tell this client what is in storage, and
-    it is a dialog. There is no query - to READ the list you must OPEN the
-    menu, and to SPAWN a car you must open the menu and pick a row. So every
-    interesting action starts with the same chat line and is distinguished only
-    by what this client intends to do when the dialog comes back.
-
-    Three intents, and they are mutually exclusive:
+    dialog. The server's only answer is a dialog: reading the list means
+    opening the menu, spawning means opening it and picking a row. So every
+    action is the same chat line, told apart by what this client intends:
 
         POPULATING  we only wanted the text. Answer with the cancel button so
                     the menu closes, absorb the parse, show nothing.
@@ -19,30 +12,17 @@
                     the slot numbers on screen match the ones /v takes, and
                     hand it back to be displayed.
 
-    ONE-SHOT, ALWAYS. Each intent clears itself the moment the dialog it was
-    waiting for arrives. A flag that stayed set would silently eat the NEXT
-    storage dialog the user opened by hand, which is the failure autobind's
-    version was already careful about and this keeps.
-
-    WHAT IS SERVER-SPECIFIC HERE: nothing. Matching the dialog, parsing its
-    rows and renumbering them are the source's job (lib/vstorage/source/*),
-    because that is the part that differs between servers. The
-    intents, the response codes and the ordering are the same everywhere.
-
-    THE RESPONSE CODES ARE NOT ARBITRARY. sampSendDialogResponse(id, button,
-    listitem, input): button 1 is the left/select button and 0 is the right/
-    cancel one. listitem -1 and input "" are SA-MP's "nothing selected, no
-    text" defaults - passing nil there crashes the raknet Int16 and #input
-    writes (see SF.lua), which is why they are spelled out rather than omitted.
+    Each intent clears itself when its dialog arrives (one left set would eat
+    the next dialog the user opens). Matching, parsing and renumbering are the
+    source's. sampSendDialogResponse(id, button, listitem, input): button 1
+    selects, 0 cancels; listitem -1 and input "" are SA-MP's "nothing"
+    defaults (nil crashes raknet's Int16 and #input writes, SF.lua).
 ]]
 
-local M = { _VERSION = '0.1.2' }  -- 0.1.2: comments only - Paraiso dropped
+local M = { _VERSION = '0.1.3' }
 
---[[
-    Injected, so the machine can be driven without a game. The defaults are the
-    inert ones: nothing is owned, nothing sends, so a driver that was never set
-    up cannot put a response on the wire.
-]]
+-- Injected (a game-free machine); the inert defaults own nothing and send
+-- nothing.
 local deps = {
     owns     = function() return false end,  -- akacross.dialog ownership
     send     = function() end,               -- sampSendChat
@@ -52,10 +32,7 @@ local deps = {
 }
 
 --[[
-    The live intent. Deliberately plain Lua booleans and not the cdata
-    autobind used (`vehicles.populating[0]`): nothing persists these, nothing
-    draws them, and cdata here only existed because they lived in a config
-    table that did not need them.
+    The live intent, plain Lua (nothing persists or draws it):
 
       populating   a fetch is in flight
       spawning     a spawn is in flight, for slot `index`
@@ -64,16 +41,11 @@ local deps = {
                    overlay knows the difference between "empty storage" and
                    "never asked"
       lastIndex    the slot of the most recent spawn request, kept AFTER the
-                   intent is consumed - see below
+                   intent is consumed
 
-    `lastIndex` outliving the intent is not sloppiness, it is what makes the
-    server's replies attributable. Four of the lines this mod watches name no
-    vehicle at all ("This vehicle is too damaged to be stored."), so the only
-    thing that can say WHICH row they are about is the row we just asked for.
-    autobind relied on the same fact by simply never clearing its currentIndex;
-    the difference here is that the live intent is cleared on consume - so a
-    stale index can no longer cause a stale dialog to be answered - while the
-    attribution hint survives, which is all those handlers ever wanted from it.
+    `lastIndex` outlives the intent: four server lines name no vehicle ("This
+    vehicle is too damaged to be stored."), and only the slot just asked for
+    can say which row they mean. The live intent itself clears on consume.
 ]]
 local intent = {
     populating = false,
@@ -86,12 +58,11 @@ local intent = {
 
 --[[
     setup(opts)
-
-    opts.owns()             may this state answer the storage dialog?
-    opts.send(text)         sampSendChat
-    opts.respond(id, button, listitem, input)   sampSendDialogResponse
-    opts.notify(text)       user-facing chat line
-    opts.log(msg)           diagnostics
+        opts.owns()             may this state answer the storage dialog?
+        opts.send(text)         sampSendChat
+        opts.respond(id, button, listitem, input)   sampSendDialogResponse
+        opts.notify(text)       user-facing chat line
+        opts.log(msg)           diagnostics
 ]]
 function M.setup(opts)
     for key in pairs(deps) do
@@ -107,24 +78,19 @@ function M.busy() return intent.populating or intent.spawning end
 --- The slot a spawn is waiting on right now, or -1.
 function M.pendingIndex() return intent.index end
 
---- The slot of the most recent spawn request, whether or not it is still in
---- flight. This is the fallback the chat handlers attribute a nameless line
---- to; see the note on `lastIndex` above.
+--- The slot of the most recent spawn request, in flight or not: where the chat
+--- handlers attribute a nameless line (see `lastIndex`).
 function M.lastIndex() return intent.lastIndex end
 
---[[
-    Clear every intent. Called when a dialog that was NOT ours arrives, when
-    the player disconnects, and whenever an intent is consumed - so a fetch
-    that never got its dialog cannot eat the next one the user opens.
-]]
+-- Clear every intent: when a dialog that is not ours arrives, on disconnect, and
+-- on consume (an unanswered fetch must not eat the next dialog).
 function M.clearIntent()
     intent.populating = false
     intent.spawning = false
     intent.index = -1
 end
 
---- Forget that anything was ever fetched. Part of a reset, not of a refetch:
---- refetching leaves the flag alone because the old list is still on screen.
+--- Forget that anything was fetched (a reset; a refetch keeps the flag).
 function M.forget()
     intent.fetched = false
     intent.lastIndex = -1
@@ -134,17 +100,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Requests
 -- ---------------------------------------------------------------------------
---[[
-    requestList(command) -> bool
-
-    Open the menu purely to read it. The dialog handler will cancel out of it,
-    so from the user's side this is a chat line and nothing else.
-
-    Refused while another intent is live. Two /vst in flight means two dialogs
-    and two responses, and the second response lands against whatever menu the
-    first one left open - the exact failure akacross.dialog exists to prevent
-    ACROSS scripts, arriving here from a single one.
-]]
+-- requestList(command) -> bool: open the menu only to read it (the handler
+-- cancels out of it). Refused while another intent is live: two dialogs in
+-- flight would answer each other's menus.
 function M.requestList(command)
     if M.busy() then return false end
     intent.requestId = intent.requestId + 1
@@ -159,12 +117,8 @@ function M.requestList(command)
     return true
 end
 
---[[
-    requestSpawn(command, id) -> bool
-
-    Open the menu in order to pick row `id` (0-based, the server's own
-    numbering). Same exclusion as above.
-]]
+-- requestSpawn(command, id) -> bool: open the menu to pick row `id` (0-based,
+-- the server's). Same exclusion.
 function M.requestSpawn(command, id)
     if M.busy() then return false end
     if type(id) ~= 'number' or id < 0 then return false end
@@ -186,25 +140,16 @@ end
 -- ---------------------------------------------------------------------------
 --[[
     handleDialog(d, source, absorb) -> nil | false | {id, style, title, b1, b2, text}
-
-    The return value goes straight back to samp.events:
+    straight back to samp.events:
 
         false   hide this dialog from the game
         table   show it, with these fields
         nil     not ours; leave it alone
 
-    ORDER IS LOAD-BEARING. The parse runs FIRST, before either intent is
-    consumed, because a spawn request is also a free look at the current list
-    and throwing that away would mean the overlay only ever updates on an
-    explicit fetch. autobind did the same, gated on its initialFetch flag; here
-    the gate is gone because absorb() merges rather than replaces, so a second
-    parse costs nothing and keeps locations fresh.
-
-    NON-OWNERS RETURN nil AND DO NOTHING. Not false - suppressing the dialog
-    would hide it from the owner's user as well, and this state has no way to
-    know the owner even ran. akacross.dialog already applies this rule at
-    dispatch, so this check is the belt to its braces: handleDialog is also
-    reachable from the tests and from a future caller that is not the registry.
+    The parse runs FIRST, before an intent is consumed: a spawn is also a free
+    look at the list (absorb() merges, so it costs nothing). Non-owners
+    return nil and do nothing (akacross.dialog already gates dispatch; this
+    covers other callers and the tests).
 ]]
 function M.handleDialog(d, source, absorb)
     if not source or type(source.matchDialog) ~= 'function' then return nil end
@@ -232,8 +177,8 @@ function M.handleDialog(d, source, absorb)
         return false
     end
 
-    -- Button 1 = select, with the row. Cleared BEFORE the response so a
-    -- respond() that throws cannot leave the intent armed for the next dialog.
+    -- Select with the row; cleared before responding, so a throwing respond()
+    -- cannot leave it armed.
     if intent.spawning and intent.index >= 0 then
         local index = intent.index
         M.clearIntent()
@@ -241,12 +186,8 @@ function M.handleDialog(d, source, absorb)
         return false
     end
 
-    --[[
-        The user opened this themselves. Renumber so what is on screen agrees
-        with what /v takes: the rows arrive unnumbered, the overlay counts from
-        1, and a user reading "3rd row" and typing /v 3 has to get the third
-        row. A source with no renumber() leaves the text exactly as sent.
-    ]]
+    -- The user opened it: renumbered so the screen agrees with /v (a source
+    -- without renumber() leaves the text as sent).
     M.clearIntent()
     local text = d.text
     if type(source.renumber) == 'function' then

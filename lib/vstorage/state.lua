@@ -1,34 +1,18 @@
 --[[
-    vstorage.state - when the window shows itself.
-
-    ONE RULE, and it is the reason this is a module rather than four lines in
-    the entry: the storage window is not primarily something you open, it is
-    something that APPEARS while you are typing. You press T, start typing /v,
-    and the slot numbers are already on screen to read the number off. autobind
-    ran this from a 500 ms poller in features.lua; it runs per frame here,
-    because half a second is visible when the thing being tracked is a chat box
-    opening.
-
-    THE TWO TOGGLES ARE NOT REDUNDANT, and their names in autobind
-    (`chatInput` / `chatInputText`) said nothing about which was which:
+    vstorage.state - when the window shows itself: while you type, so the slot
+    numbers are on screen to read off. Per frame (a chat box opening is
+    visible in half a second).
 
       ChatOpen  the box is open at all. Broad - the window is up whenever you
                 are typing anything.
       ChatText  the box is open AND what is in it starts with /v. Narrow - it
                 appears exactly when you are about to need it.
 
-    Either alone works. Both on is ChatOpen, since it subsumes the other.
-    Neither means the window is manual, and the command toggles it.
-
-    WHAT IT MUST NOT DO IS FIGHT THE USER. With both toggles off this returns
-    nil - "no opinion" - rather than false, so a window the user opened by hand
-    is not slammed shut on the next frame. That distinction is the whole
-    difference between a helpful window and one that cannot be opened.
-
-    Natives are injected, so the rule can be tested without a game.
+    Both on is ChatOpen. Neither returns nil - "no opinion" - so a window the
+    user opened by hand is not closed next frame. Natives are injected.
 ]]
 
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.2' }
 
 local deps = {
     chatActive = function() return false end,  -- sampIsChatInputActive
@@ -42,25 +26,13 @@ function M.setup(opts)
     return M
 end
 
---[[
-    The command prefixes that count as "about to use storage". Matched
-    case-insensitively against the START of the typed text, which is what
-    autobind's `find("/[vV]")` meant to do - though what it actually did was
-    search anywhere in the line, so typing an OOC message containing "/v"
-    popped the window open mid-sentence.
-
-    Order matters only in that the longest useful prefix is just "/v": every
-    alias this mod registers begins with it.
-]]
+-- The prefixes that count as "about to use storage", matched case-insensitively
+-- at the START of the typed text (not anywhere: an OOC line containing "/v").
+-- Every alias begins with "/v".
 local PREFIXES = {'/v'}
 
---[[
-    shouldShow(chatOpen, chatText) -> true | false | nil
-
-    nil means "no opinion, leave the window as it is". See the note above -
-    returning false there is what would make a hand-opened window impossible to
-    keep open.
-]]
+-- shouldShow(chatOpen, chatText) -> true | false | nil; nil leaves the window as
+-- it is.
 function M.shouldShow(chatOpen, chatText)
     if not chatOpen and not chatText then return nil end
     if not deps.chatActive() then return false end
@@ -84,10 +56,8 @@ end
 
 local gkeys = require('game.keys')
 
--- Same nine autobind polls (features.lua). Movement, entering a vehicle,
--- sprint, fire, crouch, look-behind, walk and jump: anything that means a
--- human is at the keyboard rather than the game merely being in the
--- foreground.
+-- The keys that mean a human is at the keyboard: movement, entering a vehicle,
+-- sprint, fire, crouch, look-behind, walk and jump.
 local AFK_KEYS = {
     gkeys.player.GOLEFT_GORIGHT,
     gkeys.player.GOFORWARD_GOBACK,
@@ -126,14 +96,8 @@ function M.afk()            return state.afk end
 
 function M.feedSpectating(on) state.spectating = on and true or false end
 
---[[
-    From onWindowMessage, for WM_SETFOCUS (msg 7) and WM_KILLFOCUS (msg 8).
-
-    Regaining focus does two things at once, exactly as autobind's handler
-    does: it records how long we were away (so the entry can decide the wanted
-    list is stale enough to drop) and it counts as activity, so alt-tabbing
-    back is not still AFK.
-]]
+-- From onWindowMessage, for WM_SETFOCUS (7) and WM_KILLFOCUS (8). Regaining
+-- focus records how long we were away and counts as activity.
 function M.feedFocus(focused)
     local now = clock()
     if focused then
@@ -151,18 +115,9 @@ function M.feedFocus(focused)
 end
 
 -- -------------------------------------------------------------------- tick
---[[
-    tick() - the AFK poll, run once per frame from the entry's main loop.
-
-    Structure follows autobind's createAFKCheck: pass the timer and you are
-    AFK; do anything at all and the timer resets, but no more often than
-    AFK_TIMEOUT so the reset itself is cheap.
-
-    The first call only seeds the timers. Without that, a script loaded
-    mid-session starts with afkLast = 0 and os.clock() is already well past
-    AFK_TIMER, so the player would be declared AFK on the very first frame and
-    the refresher would never start.
-]]
+-- tickActivity(): the AFK poll, once per frame. Pass the timer and you are AFK;
+-- any activity resets it (no more often than AFK_TIMEOUT). The first call only
+-- seeds the timers (else a mid-session load is AFK on its first frame).
 function M.tickActivity()
     local now = clock()
 
@@ -203,8 +158,8 @@ function M.tickActivity()
 end
 
 
--- AFK and focus only gate automatic login commands; manual storage controls
--- retain their existing behavior, including while an interior is streaming.
+-- AFK and focus gate only automatic login commands; manual storage controls work
+-- regardless, interior streaming included.
 function M.loginActive()
     return state.spectating or (not state.afk and state.focused)
 end

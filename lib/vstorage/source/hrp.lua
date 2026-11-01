@@ -1,89 +1,53 @@
 --[[
-    vstorage.source.hrp - the vehicle storage dialog on Horizon Roleplay.
-
-    A SOURCE owns exactly one thing: how this client LEARNS what is in storage
-    and what just happened to it. Everything downstream - the store, the
-    lookup rules, the request/response machine, the overlay, the settings
-    panel - is server-agnostic already and does not change with which source is
-    live. Same seam wanted uses (akacross.source, docs/WANTED_SOURCES.md).
-
-    WHAT HORIZON DOES
+    vstorage.source.hrp - the vehicle storage dialog on Horizon Roleplay: how
+    this client learns what is stored and what just happened to it
+    (akacross.source; docs/WANTED_SOURCES.md).
 
       The dialog     `/vst` opens a style-2 (list) dialog titled
                      "Vehicle storage", one row per owned vehicle:
 
                          Vehicle: Sultan | Status: Stored | Location: Idlewood
 
-                     Rows are NOT numbered by the server. They are numbered on
-                     the way out by renumber(), because /v takes a slot number
-                     and a user reading the third row has to be able to type 3.
+                     Rows are not numbered by the server; renumber() numbers
+                     them for display, so the third row is /v 3.
 
-      The chat       eight lines report a change that has already happened, and
-                     they arrive faster than a dialog can be fetched. Watching
-                     them is what keeps the overlay live between fetches.
+      The chat       eight lines report a change that has already happened,
+                     faster than a dialog can be fetched; watching them keeps
+                     the overlay live between fetches.
 
-    CAPTURED VERBATIM FROM autobind. The patterns, their replacement text and
-    the "Los Santos International" shortening are moved, not rewritten, so the
-    behaviour is meant to be identical and lib/vstorage/test/vstorage_test.lua
-    exists to say so. The one deliberate change is attribution: autobind wrote
-    every status onto the last requested slot; here a line that names a vehicle
-    resolves by that name, and the last slot is only the fallback. See
-    storage.resolve() for why that mattered.
+    A line naming a vehicle resolves by that name; the last requested slot is
+    only the fallback (storage.resolve()).
 ]]
 
 local M = {
-    _VERSION = '0.1.0',
+    _VERSION = '0.1.1',
     id       = 'hrp',
     label    = 'Horizon Roleplay (/vst dialog)',
     -- opening storage puts a chat line on the wire
     sends    = true,
     command  = '/vst',
-    --[[
-        The corner padlock in the storage window. Server-specific, and it is
-        the reason that button is data rather than a literal: a source with no
-        lockCommand simply does not get the button, instead of drawing one that
-        sends a command the server does not have.
-    ]]
+    -- The storage window's padlock: a source without lockCommand gets no button.
     lockCommand = '/pvlock',
-    -- What a character gets, as the header reports it. Cosmetic - nothing is
-    -- refused on these numbers, they only fill in "[1/4]" and "Slots
-    -- available: 13".
+    -- What a character gets, for the header only ("[1/4]", "Slots available: 13").
     capacity = 20,
     spawnCap = 4,
 }
 
---[[
-    Injected facts and effects. Defaults are the inert ones, so a source that
-    was never set up writes nothing and reports nothing.
-
-    `mark` and `lastIndex` are the whole interface the chat handlers need:
-    what happened, to which vehicle if the line said, and which slot was last
-    asked for if it did not.
-]]
+-- Injected facts and effects (inert defaults). `mark` and `lastIndex` are all
+-- the chat handlers need: what happened, to which vehicle when the line says,
+-- else the slot last asked for.
 local deps = {
     mark      = function() return false end,  -- storage.mark(status, name, fallback)
     lastIndex = function() return -1 end,     -- driver.lastIndex()
     log       = print,
 }
 
---[[
-    `table.unpack` is 5.2. It exists in game only because MoonLoader builds
-    LuaJIT with LUAJIT_ENABLE_LUA52COMPAT, but it is nil on a stock LuaJIT 2.1,
-    which is what the host tests run on. Resolved once so the module does not
-    depend on how the interpreter it landed in was compiled.
-]]
+-- table.unpack exists in game through LUAJIT_ENABLE_LUA52COMPAT; the host tests'
+-- stock LuaJIT lacks it.
 local unpack = table.unpack or unpack
 
---[[
-    The three chat colours these handlers reply in, in the ARGB form
-    onServerMessage wants - and built the way autobind builds them, because a
-    replaced line has to look like the line it replaced.
-
-    ALPHA IS NOT DECORATION HERE. SA-MP renders a chat colour with its alpha,
-    and autobind sets 170 on the greys and whites it echoes and 255 on the
-    rest. Hardcoding 0xFFFFFF instead would print these seven lines noticeably
-    brighter than every other server line around them.
-]]
+-- The reply colours, as ARGB with alpha (170 on the echoed greys and whites, 255
+-- on the rest), so a replaced line matches the lines around it.
 local colorsM = require('akacross.colors')
 local CLR = {}
 do
@@ -104,13 +68,9 @@ end
 -- ---------------------------------------------------------------------------
 -- The dialog
 -- ---------------------------------------------------------------------------
---[[
-    STYLE 2 IS PART OF THE MATCH, not decoration. Horizon shows several dialogs
-    whose titles contain the words "Vehicle storage" - the confirmation prompts
-    for selling and for renaming among them - and those are style 0 message
-    boxes. Answering one of those with a list selection is how you sell a car
-    you meant to spawn.
-]]
+-- Style 2 is part of the match: the sell and rename confirmations are style-0
+-- dialogs with the same words in their titles, and a list selection sent to one
+-- sells a car.
 local TITLE = 'Vehicle storage'
 local STYLE_LIST = 2
 
@@ -121,69 +81,29 @@ function M.matchDialog(d)
         and d.style == STYLE_LIST
 end
 
---[[
-    Strip SA-MP colour embeds. The dialog text arrives with {RRGGBB} runs in
-    it, and the location field is the one that carries them, so a pattern that
-    did not strip first would put "{FFFFFF}Idlewood" in the overlay.
-
-    Local rather than akacross.functions' removeHexBrackets: that module
-    setfenv's its definitions into a globals table the entry has to install,
-    and a parser that only works after a UI helper has been loaded is a parser
-    that cannot be tested on its own.
-]]
+-- Strip SA-MP colour embeds (the location field carries them). Local, so the
+-- parser is testable without akacross.functions' installed globals.
 local function stripColors(text)
     return (text:gsub('{%x%x%x%x%x%x}', ''))
 end
 
---[[
-    The row. Three fields, pipe-separated, with the location running to the end
-    of the line because it contains spaces and commas.
-
-    `(.-)` on the first two and `(.+)` on the last is deliberate: non-greedy up
-    to each pipe, then greedy to the end. A greedy first capture would swallow
-    the pipes.
-]]
+-- The row: three pipe-separated fields, the location to the end of the line.
+-- `(.-)` up to each pipe, `(.+)` to the end (a greedy first capture would eat
+-- the pipes).
 local ROW = 'Vehicle:%s*(.-)%s*|%s*Status:%s*(.-)%s*|%s*Location:%s*(.+)'
 
---[[
-    Long location names overflow the overlay's Location column, and this is the
-    only one that does on Horizon. autobind shortened it inline in the parser
-    and so does this - it is display text either way, and shortening at parse
-    time means the shortened form is what gets persisted and what the settings
-    preview shows.
-]]
+-- Long location names overflow the Location column; shortened at parse time, so
+-- the short form is what is stored and previewed.
 local SHORTEN = {
     {'^Los Santos International', 'LS International'},
 }
 
 --[[
-    parse(text) -> entries
-
-    THE ID IS THE LINE NUMBER, COUNTED FROM ZERO - not a count of the rows that
-    happened to match.
-
-    That distinction is the whole correctness of this function. For a style-2
-    dialog SA-MP splits `text` on newlines and every line is a selectable item,
-    indexed from zero; `listitem` in the response is that index. So the id has
-    to be the LINE, because the line is the only thing the server can be told
-    about.
-
-    The first version counted matches instead, which is the same number right
-    up until the dialog contains one line that is not a vehicle. Neither server
-    sends a header today, so nothing was visibly wrong - but with one, parse()
-    would call the first vehicle id 0 while renumber() (which numbers every
-    line, as SA-MP does) called it 2, and a click on it would have selected the
-    HEADER. Two descriptions of one numbering, drifting the moment the input
-    changed shape.
-
-    Both functions are line-based now, so they cannot disagree. The visible
-    consequence is that ids are no longer necessarily contiguous, which
-    everything downstream already handles: lookups are by id, absorb() matches
-    on id AND model together, and the panel prints `id + 1`.
-
-    Lines that do not match the row pattern are still skipped as ENTRIES - a
-    header is not a vehicle and must not appear in the table - they just no
-    longer shift the numbering of the vehicles after them.
+    parse(text) -> entries. The id is the LINE number from zero (SA-MP's
+    list-item index, what the response names), not a count of matching rows:
+    a non-vehicle line is skipped as an entry but still counts, exactly as
+    renumber() counts it. Ids need not be contiguous; everything downstream
+    looks up by id.
 ]]
 function M.parse(text)
     local entries = {}
@@ -208,20 +128,9 @@ function M.parse(text)
     return entries
 end
 
---[[
-    renumber(text) -> text
-
-    Prefix every line with its 1-based slot, for the dialog the USER opened.
-
-    EVERY line, not just the ones that parsed - SA-MP indexes list items by
-    line, so skipping a header here would put every number one off for the rest
-    of the dialog, which is the worst possible outcome for a control whose
-    entire job is telling you which number to type.
-
-    Line N here is `id = N - 1` in parse() above, which is the same line. The
-    two are deliberately the same rule stated once each; the test asserts they
-    agree on a dialog that has a non-vehicle line in it.
-]]
+-- renumber(text) -> text: every line prefixed with its 1-based slot, matched or
+-- not (SA-MP indexes list items by line). Line N is parse()'s id N - 1; the test
+-- checks they agree on a dialog with a non-vehicle line.
 function M.renumber(text)
     if type(text) ~= 'string' then return text end
     local out, n = {}, 0
@@ -236,27 +145,18 @@ end
 -- Chat
 -- ---------------------------------------------------------------------------
 --[[
-    The eight lines that report a storage change, sliced out of autobind's
-    109-row messageHandlersHRP by name.
+    The eight lines that report a storage change:
 
         return false        hide this line
         return {clr, text}  replace it
         return nil          leave it alone
 
-    Every one of these REPLACES rather than suppresses, and the replacement is
-    the server's own sentence with a "* " in front - which is autobind's
-    behaviour carried over exactly. It reads as a roleplay action line and it
-    proves the mod saw the event, which is the only in-game signal that the
-    overlay is tracking rather than stale.
-
-    Matched by pattern alone and not by colour. Colour is the first thing to
-    rot when a server retunes its palette, and the same reasoning is written
-    out at length in akacross.rp.
+    Each is replaced by the server's sentence with a "* " in front (proof in
+    game that the overlay is tracking). Matched by pattern, not colour.
 ]]
 local function mark(status, vehName)
     if not deps.mark(status, vehName, deps.lastIndex()) then
-        -- Not an error the user should see: an untracked vehicle is the normal
-        -- state before the first fetch, and the next one repairs it.
+        -- Normal before the first fetch; the next one repairs it.
         deps.log(('vstorage: could not attribute "%s"%s to a slot'):format(
             status, vehName and (' for ' .. vehName) or ''))
     end
@@ -287,13 +187,8 @@ local handlers = {
             return {CLR.GRAD1, ('* Your %s has been sent to the location at which you last parked it.'):format(vehName)}
         end
     },
-    --[[
-        The four below name NO vehicle. They can only be attributed to the slot
-        that was last asked for, which is what driver.lastIndex() is; see the
-        note there. On a fallback of -1 nothing is written and the next fetch
-        repairs the row - deliberately, because writing "Damaged" onto an
-        arbitrary row is worse than writing nothing.
-    ]]
+    -- These four name no vehicle: attributed to driver.lastIndex(). With -1
+    -- nothing is written; the next fetch repairs the row.
     {
         name = 'Vehicle Occupied',
         pattern = 'You can not store this vehicle as someone is currently occupying it%.$',
@@ -328,16 +223,9 @@ local handlers = {
     },
 }
 
---[[
-    feedMessage(color, text) -> nil | false | {clr, text}
-
-    First match wins and the scan stops. Eight rows does not need the
-    colour-keyed index autobind builds for its 109.
-
-    A handler that throws is contained rather than propagated: this runs inside
-    samp.events' onServerMessage, and an error there takes the whole chat
-    pipeline down for every feature in the state, not just this one.
-]]
+-- feedMessage(color, text) -> nil | false | {clr, text}: first match wins. A
+-- throwing handler is contained (an error in onServerMessage stops chat for
+-- every feature in the state).
 function M.feedMessage(color, text)
     if type(text) ~= 'string' then return nil end
     for _, handler in ipairs(handlers) do
@@ -354,8 +242,7 @@ function M.feedMessage(color, text)
     return nil
 end
 
---- Test seam: the handler table, so a test can assert on names and patterns
---- without reaching into an upvalue.
+--- Test seam: the handler table.
 M.handlers = handlers
 
 return M

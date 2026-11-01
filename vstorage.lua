@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.9")
+script_version("0.1.10")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/vstorage")
 
@@ -10,49 +10,21 @@ script_url("https://gitlab.com/akacross/vstorage")
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
 
 --[[
-    vstorage - the vehicle storage feature, extracted from autobind
-    (SPLIT_RP.md B5).
-
-    Scaffolded from wanted.lua, which is the template the last four extractions
-    settled on: self-heal, akacross.deps, a namespaced config set,
-    akacross.window, an claimSet:owns() predicate over akacross.claims, and per-server
-    acquisition behind akacross.source.
-
-    WHAT MAKES THIS ONE DIFFERENT FROM WANTED
-
-    wanted reads a stream. This one DRIVES A DIALOG, and that is a harder
-    problem for exactly one reason: a dialog response is a decision the server
-    acts on. Two scripts answering one storage dialog is not a race that
-    settles itself - the second response lands as a fresh selection against the
-    menu the first one opened, and the visible result is the wrong car spawned
-    or sold. That is what akacross.dialog exists for (SPLIT_RP.md A4), and this
-    is its first real consumer: both this mod and the autobind copy it came out
-    of register the logical dialog `vehicleStorage`, claims resolves one owner,
-    and the loser stays completely passive - it neither answers nor hides it.
-
-    THE STORE IS KEYED BY SERVER AND BY CHARACTER, both. autobind held a flat
-    `Vehicles[characterName]` because it only ever ran on Horizon; the same
-    name on another server is a different garage and slot 7 there is a
-    different car. See lib/vstorage/storage.lua.
-
-    COEXISTENCE. autobind still owns its copy - nothing has been deleted from
-    it yet, per the rule that has held for every extraction here: the old
-    implementation stays until the new one is confirmed running in game. While
-    both are loaded, this script supersedes autobind for the storage dialog,
-    the window and the commands, so autobind goes quiet with no flag to
-    remember to flip back, and unloading this hands the feature straight back.
-
-    Settings live in config/vstorage/.
+    vstorage - vehicle storage (docs/SPLIT_RP.md B5). It DRIVES a server
+    dialog, so two scripts answering one would spawn or sell the wrong car:
+    this mod and autobind's copy register the same logical dialog
+    (`vehicleStorage`) through akacross.dialog, claims picks one owner, and
+    the other stays passive. The store is keyed by server AND character
+    (lib/vstorage/storage.lua). `supersedes = {'autobind'}`: while both are
+    loaded autobind's storage goes quiet. Settings: config/vstorage/.
 ]]
 
 local thisScriptRef = thisScript()
 local scriptName    = thisScriptRef.name
 local scriptVersion = thisScriptRef.version
 
--- Exit gate. Set true in onScriptTerminate so the OnFrame draw callback stops
--- before the D3D teardown. docs/CRASH_ANALYSIS.md step 0 (the #7/#8/#9 family):
--- the fault fires on a plain /q quit, drawing into a device that is being
--- released, so a renderer that keeps running through teardown is the exposure.
+-- Exit gate: set in onScriptTerminate so the draw callback stops before the D3D
+-- teardown (docs/CRASH_ANALYSIS.md step 0).
 local terminating = false
 local shortName   = "vst"
 local MOD_ID      = 'vstorage'
@@ -102,141 +74,111 @@ local DEPENDENCIES = {
     {name = 'vstorage.panel',       var = 'panelM'},
     {name = 'vstorage.settings',    var = 'settingsM'},
     {name = 'vstorage.state',       var = 'stateM'},
-    -- acquisition, per server. Registered by id; the registry picks one from
-    -- rp.profileId() and goes INERT on a server nothing is registered for.
+    -- Acquisition, per server, registered by id; inert on a server with none.
     {name = 'vstorage.source.hrp',  var = 'sourceHrpM'},
-}
-
---[[
-    Self-heal: the files this mod ships, and where to refetch them. Same
-    contract as wanted's - a plain path list checked BEFORE anything is
-    required, using nothing but MoonLoader natives, because the point is to
-    repair the very files require() is about to look for.
-
-    Third-party libraries (mimgui, vkeys, game.keys, samp.events, fAwesome)
-    are excluded: not ours to redistribute, and a missing one is a broken
-    install rather than a missing update.
-]]
-local OWN_FILES = {
-    'akacross/claims.lua', 'akacross/colors.lua', 'akacross/config.lua', 'akacross/carbJsonConfig.lua', 'akacross/pad.lua',
-    'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/dialog.lua',
-    'akacross/notifications.lua', 'akacross/log.lua',
-    'akacross/functions.lua', 'akacross/font_atlas.lua', 'akacross/imgui_funcs.lua', 'akacross/interface.lua',
-    'akacross/hotkeys.lua', 'akacross/keybinds.lua', 'akacross/rp.lua', 'akacross/login.lua', 'akacross/textdraw.lua', 'akacross/scale.lua',
-    'akacross/source.lua', 'akacross/style.lua', 'akacross/ui.lua',
-    'akacross/window.lua', 'akacross/omp_browser.lua',
-    'akacross/chat_gate_client.lua', 'akacross/chat_gate.lua', 'akacross/chat_gate_core.lua',
-    'akacross/chat_hook.lua',
-    'akacross/overlay_client.lua', 'akacross/overlay_host.lua',
-    'akacross/overlay_queue.lua', 'akacross/overlay_painter.lua',
-    'akacross/overlay_windows.lua',
-    'vstorage/driver.lua', 'vstorage/panel.lua', 'vstorage/settings.lua',
-    'vstorage/state.lua', 'vstorage/storage.lua', 'vstorage/store.lua',
-    'vstorage/source/hrp.lua',
-    'akacross/draw.lua', 'akacross/draw_imgui.lua', 'akacross/fonts.lua', 'akacross/overlay_toasts.lua',
-    'akacross/render.lua',
-    'akacross/app.lua',
-    'akacross/update_ui.lua', 'akacross/updater.lua',
-    'akacross/commands.lua',
-    'akacross/perf.lua', 'akacross/perf_host.lua',   -- /perf, every mod at once
 }
 
 -- ---------------------------------------------------------------------------
 -- Bootstrap (BOOT-2/3): the same bytes in every mod - only the identity locals
--- (MOD_ID, REPO_URL, RELEASE_REF), DEPENDENCIES and OWN_FILES above it differ.
+-- (MOD_ID, REPO_URL, RELEASE_REF) and DEPENDENCIES above it differ. All it can
+-- leave to the shared runtime is deps.boot (sync this release's manifest,
+-- repair, load); what stays here fetches lib/akacross/deps.lua itself when it
+-- is missing or too old to boot. Natives only: it repairs what it would import.
 -- lib/akacross/test/entry_check.lua fails any entry whose copy has drifted.
 -- ---------------------------------------------------------------------------
-
--- Pinned to THIS release's tag, never a branch. A repair restores the bytes the
--- installed version shipped; fetching a missing file from main would install
--- newer code nobody asked for, which is an update - and updates are offered,
--- never pushed.
-local LIB_URL = REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/'
-
--- Stage zero: fetch deps.lua itself when it is the file that is missing or too
--- old to run deps.prepare. Natives only - it repairs the thing it would import.
 local function bootstrapDeps()
-    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
-        return false
-    end
-    local path = getWorkingDirectory() .. '\\lib\\akacross\\deps.lua'
-    local probe = io.open(path, 'rb')
-    local text = probe and probe:read('*a') or ''
-    if probe then probe:close() end
-    if text:find('function deps.prepare', 1, true) then return false end
-    if #text > 0 then
-        -- an old copy is replaced at most once per version: a tag still
-        -- serving it must not be refetched every launch
-        local markerDir = getWorkingDirectory() .. '\\config\\' .. MOD_ID
-        local mf = io.open(markerDir .. '\\.depsboot', 'rb')
-        local seen = mf and mf:read('*a')
-        if mf then mf:close() end
-        if seen == scriptVersion then return false end
-        createDirectory(markerDir)
-        mf = io.open(markerDir .. '\\.depsboot', 'wb')
-        if mf then mf:write(scriptVersion); mf:close() end
-    end
+    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then return false end
+    local wd = getWorkingDirectory()
+    local path = wd .. '\\lib\\akacross\\deps.lua'
+    local f = io.open(path, 'rb')
+    local text = f and f:read('*a') or ''
+    if f then f:close() end
+    if text:find('function deps.boot', 1, true) then return false end
 
-    print('[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing') .. ' - fetching it, then repairing the rest')
-    createDirectory(getWorkingDirectory() .. '\\lib')
-    createDirectory(getWorkingDirectory() .. '\\lib\\akacross')
-    local staging = path .. '.new'
-    os.remove(staging)
-    downloadUrlToFile(LIB_URL .. 'akacross/deps.lua', staging, function(_, status)
-        if status == 6 then
+    -- this release's manifest, for THIS version only: it names deps.lua's URL
+    -- (the shared runtime's tag the release was built with)
+    local function manifestAt(file)
+        local h = io.open(file, 'rb')
+        local chunk = h and loadstring(h:read('*a') or '')
+        if h then h:close() end
+        if not chunk then return nil end
+        local ok, m = pcall(setfenv(chunk, {}))
+        return ok and type(m) == 'table' and m.version == scriptVersion and type(m.files) == 'table' and m or nil
+    end
+    -- download, prove it, install, reload
+    local function fetch(url, target, proven)
+        local staging = target .. '.new'
+        createDirectory(target:match('^(.*)\\'))
+        os.remove(staging)
+        downloadUrlToFile(url, staging, function(_, status)
+            if status ~= 6 then return end
             lua_thread.create(function()
                 wait(750)   -- status 6 fires before the handle closes
-                if not loadfile(staging) then os.remove(staging) return end
-                os.remove(path)
-                if not os.rename(staging, path) then
+                if not proven(staging) then os.remove(staging) return end
+                os.remove(target)
+                if not os.rename(staging, target) then
                     -- Wine/Windows: rename fails while any handle is open
                     local src = io.open(staging, 'rb')
-                    local dst = src and io.open(path, 'wb')
+                    local dst = src and io.open(target, 'wb')
                     if dst then dst:write(src:read('*a')); dst:close() end
                     if src then src:close() end
                     os.remove(staging)
                 end
                 thisScriptRef:reload()
             end)
-        end
-    end)
+        end)
+    end
+
+    local say = '[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing')
+    local manifestPath = wd .. '\\lib\\' .. MOD_ID .. '\\manifest.lua'
+    local m = manifestAt(manifestPath)
+    if not m then
+        print(say .. " - fetching this release's manifest to find it")
+        fetch(REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/' .. MOD_ID .. '/manifest.lua', manifestPath, manifestAt)
+        return true
+    end
+    local spec = m.files['akacross/deps.lua']
+    local url = type(spec) == 'table' and type(spec.url) == 'string' and spec.url:find('^https://') and spec.url
+    if not url then return false end
+    if #text > 0 then
+        -- an old copy is replaced at most once per version: a tag still
+        -- serving it must not be refetched every launch
+        local marker = wd .. '\\config\\' .. MOD_ID .. '\\.depsboot'
+        local mf = io.open(marker, 'rb')
+        local seen = mf and mf:read('*a')
+        if mf then mf:close() end
+        if seen == scriptVersion then return false end
+        createDirectory(wd .. '\\config\\' .. MOD_ID)
+        mf = io.open(marker, 'wb')
+        if mf then mf:write(scriptVersion); mf:close() end
+    end
+    print(say .. ' - fetching it, then repairing the rest')
+    fetch(url, path, function(file) return loadfile(file) ~= nil end)
     return true
 end
-
 if bootstrapDeps() then
     function main() wait(-1) end
     return
 end
 
--- Everything after stage zero is deps.prepare: sync against this release's
--- manifest (fetched once when absent), self-heal missing files, then load
--- DEPENDENCIES in order. `repairing` means a download is under way and the
--- script reloads when it lands, so this instance parks.
+-- deps.boot: sync against this release's manifest (fetched once when absent),
+-- repair what is missing, then load DEPENDENCIES in order. `repairing` means a
+-- download is under way and the script reloads when it lands, so this
+-- instance parks; a failed load has printed what is missing and installed a
+-- main() that repeats it in chat - a module cannot end the chunk that called it.
 local okDeps, deps = pcall(require, 'akacross.deps')
-if not (okDeps and type(deps) == 'table' and deps.prepare) then
+if not (okDeps and type(deps) == 'table' and deps.boot) then
     print('[' .. shortName:upper() .. '] cannot start - lib/akacross/deps.lua is unavailable')
     return
 end
-local modules, depReport, repairing = deps.prepare{
-    label        = shortName:upper(),
-    mod          = MOD_ID,
-    version      = scriptVersion,
-    manifestUrls = {   -- this version's manifest only; deps rejects any other version
-        LIB_URL .. MOD_ID .. '/manifest.lua',
-    },
-    files        = OWN_FILES,
-    baseUrl      = LIB_URL,
-    markerDir    = getWorkingDirectory() .. '\\config\\' .. MOD_ID,
-    reinstallUrl = REPO_URL .. '/-/releases',
-    reload       = function() thisScriptRef:reload() end,
-    dependencies = DEPENDENCIES,
+local modules, depReport, repairing = deps.boot{
+    mod = MOD_ID, repo = REPO_URL, ref = RELEASE_REF, version = scriptVersion,
+    label = shortName:upper(), script = thisScriptRef, dependencies = DEPENDENCIES,
 }
 if repairing then
     function main() wait(-1) end
     return
 end
--- deps.load has already printed what is missing and installed a main() that
--- repeats it in chat; a module cannot abort the chunk that required it.
 if not depReport.ok then return end
 
 local imgui         = modules.imgui
@@ -272,8 +214,7 @@ local settingsM     = modules.settingsM
 local stateM        = modules.stateM
 local sourceHrpM    = modules.sourceHrpM
 
--- The script's logger (akacross.log): errors and warnings to moonloader.log,
--- info and above to logs\akacross.log as well, shared with the other mods.
+-- The script's logger (akacross.log).
 local logM = modules.logM
 local cmdM = modules.cmdM
 local log = logM.setup{name = scriptName}
@@ -281,94 +222,36 @@ local log = logM.setup{name = scriptName}
 local new = imgui.new
 
 --[[
-    THE ACCENT, AND THE TITLE BAR FILL - the whole theme change for this mod.
-
-    akacross.style 0.5.0 takes the accent pair as parameters, and deriveAccentColors
-    pushes it through the section headings, the card edge and title, the
-    checkmarks, the slider grabs, the tab highlights and the registry's default
-    title bar. The metrics, the greys and the rounding stay the shared theme's,
-    so this mod keeps tracking that file rather than drifting from a copy. There
-    is no palette here.
-
-    TWO COLOURS, BECAUSE THERE ARE TWO JOBS. ACCENT is the LIVE mark - check
-    marks, slider grabs, the section headings, the card edge - and it is meant
-    to be bright, because those are small. ACCENT_DIM is the RESTING FILL:
-    tabs, headers, hover states, borders, separators. Those are large areas,
-    and painting them at full accent turns a selected tab into a solid bar of
-    pure colour with the label sitting on top of it. #1C6E78 is autofps's own
-    dim half of the same pair, so this is that palette rather than a guess.
-
-    style.apply takes both (0.5.0); pass one and it behaves like 0.4.0, pass
-    none and the shared purple pair is unchanged.
-
-    {r,g,b} floats: that is what style.toAccent takes (it also accepts an ImVec4
-    out of a colour picker, which is how autobind feeds it a user setting). A
-    hex integer is silently ignored and the shared purple comes back. Each mod
-    declares its own pair rather than reading one from akacross.style, because
-    autobind's accent is a USER SETTING - the shared module owns the role split,
-    not the hue.
-
-    The title bar is the dark panel colour (#1A2029, akacross.app's default)
-    with the accent kept for things that are actually live.
+    The accent pair (akacross.style): ACCENT for small live marks (checks,
+    grabs, headings, the card edge), ACCENT_DIM for large resting fills (tabs,
+    headers, hovers, borders) - autofps's cyan pair. {r,g,b} floats (a hex
+    integer is ignored). The title bar is akacross.app's dark #1A2029.
 ]]
 local ACCENT = {0x3A / 255, 0xCF / 255, 0xDE / 255}          -- autofps cyan #3ACFDE
 local ACCENT_DIM = {0x1C / 255, 0x6E / 255, 0x78 / 255}      -- the resting fill, #1C6E78
 
--- akacross.functions does setfenv(1, extra_funcs), so everything that LOOKS
--- like a global definition in that file (keycheck, PressTypes, string:upperFirst,
--- ...) actually lands on the module table. Requiring it is not enough; this call
--- publishes the helpers into _G. Without it `keycheck` is nil and the keybind
--- poll dies on the first press.
+-- akacross.functions defines its helpers on the module table (setfenv); this
+-- publishes them into _G - without it keycheck is nil and the keybind poll
+-- dies on the first press.
 require('akacross.functions').install_globals()
 
 -- ---------------------------------------------------------------------------
 -- Chat helper
 -- ---------------------------------------------------------------------------
---[[
-    The chat tag.
-
-    `formattedAddChatMessage` used to be written out here, and identically in
-    four other entries - the shared runtime owns it now (akacross.functions).
-    All this does is tell it which name to print.
-]]
+-- The chat tag for akacross.functions' formattedAddChatMessage.
 setChatTag(scriptName)
 
 -- ---------------------------------------------------------------------------
 -- Config
 -- ---------------------------------------------------------------------------
 --[[
-    A global, read at call time by the modules, exactly as it was under
-    autobind - which is why the settings panel moved across with its call sites
-    untouched.
-
-    Values stay cdata because that is what carbJsonConfig persists and rebuilds
-    ({"cdata","<ctype>",[value]}); a plain-value table would have it construct
-    cdata INTO the table, and a cdata `false` is truthy.
-
-    RENAMED FIELDS, and only where the old name was actively misleading:
-
-        enable        -> Enabled
-        menu          -> Menu
-        chatInput     -> ChatOpen    (the box is open)
-        chatInputText -> ChatText    (the box is open AND starts with /v)
-
-    The last two are the ones that mattered: nothing in "chatInput" versus
-    "chatInputText" says which is the broader condition, and both read as
-    internal state rather than as settings. migrateFromAutobind() below maps
-    the old names onto the new, so a user's tuned settings come across.
-]]
---[[
-    THE VEHICLE LIST IS NOT IN HERE, and that is the point of the split.
-
-    It started as `VStorage.Vehicles[server][character]`, because that is where
-    autobind kept it. It now lives in one file per character per server under
-    config/vstorage/<server>/ - see lib/vstorage/store.lua for the three reasons,
-    the third of which was that a vehicle list living in a config table made
-    "Reset to defaults" wipe the user's storage, and the fix for THAT was a
-    save-reset-restore dance in both reset paths. Moving the list out deleted
-    the modelling error and both workarounds with it.
-
-    What is left here is settings, and only settings.
+    A global, read at call time by the modules. Values stay cdata (what
+    carbJsonConfig persists; a cdata `false` is truthy, so no plain values).
+    Four names differ from autobind's (enable -> Enabled, menu -> Menu,
+    chatInput -> ChatOpen, chatInputText -> ChatText); migrateFromAutobind()
+    maps them. The vehicle lists are not here: one file per character per
+    server under config/vstorage/<server>/ (lib/vstorage/store.lua), so a
+    settings reset never touches a garage.
 ]]
 VStorage = {
     Enabled  = new.bool(true),
@@ -388,40 +271,20 @@ VStorage = {
     Padding         = imgui.ImVec2(8.0, 8.0),
     Rounding        = new.float[1](5.0),
 
-    --[[
-        The window's own size multiplier, independent of Settings.uiScale on
-        purpose - same split wanted's list and driving's speedo make. The
-        settings window is a menu you lean into; this one is read at a glance
-        while the chat box is open, and the two want different sizes.
-
-        It rides the RESOLUTION factor (scaleM.auto) and never the UI-scale
-        slider, so making the menu bigger does not drag the table up with it.
-    ]]
+    -- The storage window's own size multiplier, on the RESOLUTION factor
+    -- (scaleM.auto), never the UI-scale slider: read at a glance, not leaned
+    -- into like the menu.
     OverlayScale = new.float[1](1.0),
 }
 
 -- ---------------------------------------------------------------------------
 -- The store
 -- ---------------------------------------------------------------------------
---[[
-    Both keys come from akacross.rp, and neither is this mod's to derive.
-
-    BOUND BEFORE THE MIGRATION RUNS, and that ordering is load-bearing:
-    migrateFromAutobind() imports through this module, so a model with no
-    `write` silently migrates nothing - and silently, because "no list to
-    migrate" and "nowhere to put it" are the same return value. Binding is
-    pure assignment and reads nothing, so it is safe this early.
-
-    The STORE is set up later, once akacross.config has created the directory
-    it writes into and can say where it is; nothing calls read or write in
-    between.
-
-    The character name is the one that is NOT available at load: it arrives
-    with the welcome line and the /stats reply, several seconds after a
-    connect. Everything downstream is written to cope with nil - the store
-    returns an empty list, the window says "identifying...", and a dialog that
-    somehow arrived first is dropped rather than filed under the wrong name.
-]]
+-- Both keys come from akacross.rp. Bound before migrateFromAutobind(), which
+-- imports through it (pure assignment, safe this early); the store itself is set
+-- up once akacross.config made its directory. The character name arrives seconds
+-- after a connect: until then the list is empty, the window says
+-- "identifying...", and a dialog is dropped rather than filed under a wrong name.
 storageM.bind{
     character = function() return rpM.identity().name end,
     server    = function() return rpM.profileId() end,
@@ -440,8 +303,7 @@ Windows = {
     },
     states = {
         Storage = new.bool(false),
-        -- not persisted open: a settings window that reopens itself every
-        -- launch is a nuisance, and it is one command away
+        -- Never restored open.
         Settings = new.bool(false),
     },
 }
@@ -463,35 +325,19 @@ local KEYBIND_ROWS = {
             'Costs one chat line. Unbound by default.'},
 }
 
--- The bind set (akacross.hotkeys): made before the config loads, so it holds
--- the shipped chords; `menu` adds the bindable Menu key (unbound).
+-- The bind set (akacross.hotkeys), made before the config loads; `menu` adds
+-- the (unbound) Menu key.
 local bindSet = hotkeysM.set{binds = Keybinds, rows = KEYBIND_ROWS, menu = Windows.states.Settings, log = log}
 
 -- ---------------------------------------------------------------------------
 -- Config migration: autobind -> vstorage
 -- ---------------------------------------------------------------------------
 --[[
-    Adopt the user's tuned settings and their stored vehicle list on first run
-    instead of handing them defaults. READ-ONLY against autobind's file, always:
-    autobind still reads its own copy until the feature is deleted from it, and
-    a user who unloads this mod must find their old settings intact.
-
-    NOT A FILE COPY, unlike wanted's migration, and it could not have been. Two
-    things are different in this config:
-
-      1. Four keys were RENAMED (enable -> Enabled, and so on), so a byte copy
-         would land settings under names nothing reads.
-      2. `Vehicles` changed shape - autobind's flat map by character has to be
-         folded under a server id.
-
-    So this decodes autobind's file, maps what it recognises, and writes
-    nothing back. Idempotent by construction: it only runs when this mod has no
-    config of its own yet.
-
-    HORIZON, not "whatever server we are on now". autobind's parser is
-    Horizon's dialog format, so a list in its file could not have come from
-    anywhere else - folding it under the CURRENT server would file a Horizon
-    garage under another server the first time this mod started there.
+    First run: adopt autobind's settings and stored vehicle list, READ-ONLY
+    against its file (autobind still reads it). Not a file copy: four keys
+    were renamed and `Vehicles` has to fold under a server id - Horizon's,
+    since autobind's parser only ever read Horizon's dialog. Runs only while
+    this mod has no config of its own.
 ]]
 local AUTOBIND_SOURCE_SERVER = 'hrp'
 
@@ -505,25 +351,10 @@ local function migrateFromAutobind()
 
     local moved = {}
 
-    --[[
-        The vehicle list, read back through carbJsonConfig - the codec that
-        WROTE the file. Every value in there is enveloped - a string becomes
-        a two-element array of "string" and the text, a bool becomes three
-        elements of "cdata", the ctype and a one-element array - and cjc is
-        what knows how to unwrap each form. A second JSON reader would have to
-        agree with it about all of them, and would drift the first time cjc
-        changed.
-
-        A THROWAWAY TARGET, never the live config. cjc merges every key it
-        finds, including the four renamed booleans and the ImVec2/ImVec4
-        fields, and the point here is to read autobind's names rather than let
-        them land on ours.
-
-        Contained in a pcall for one specific reason: cjc rebuilds cdata by
-        ctype name, so a config carrying a struct this build does not declare
-        raises out of ffi.new. That must degrade to "no list migrated", not to
-        a mod that will not start.
-    ]]
+    -- The vehicle list, read back through carbJsonConfig (the codec that wrote
+    -- it; its envelopes are cjc's to unwrap), into a throwaway target so
+    -- autobind's names never land on ours. pcall'd: cjc rebuilds cdata by ctype
+    -- name, and an undeclared struct raises from ffi.new.
     local probe = {Vehicles = {}}
     local okProbe, err = pcall(function()
         require('akacross.carbJsonConfig').load(path, probe)
@@ -535,17 +366,9 @@ local function migrateFromAutobind()
         if n > 0 then moved[#moved + 1] = ('%d character list(s)'):format(n) end
     end
 
-    --[[
-        The four booleans, under their old names. Taken from the probe when it
-        loaded, and from the raw text when it did not - cjc writes a bool as
-        the string "cdata", then the ctype, then a one-element array holding
-        the value, so the value is simply the first true/false after the key
-        name, which a pattern can lift without a parser.
-
-        Worth the fallback: these are the settings a user would actually notice
-        missing, and they are recoverable even from a file whose cdata this
-        build cannot rebuild.
-    ]]
+    -- The four booleans under their old names: from the probe, else from the raw
+    -- text (cjc writes "cdata", the ctype, then [value]: the first true/false
+    -- after the key).
     for oldName, target in pairs({
         enable        = VStorage.Enabled,
         menu          = VStorage.Menu,
@@ -573,38 +396,10 @@ local function migrateFromAutobind()
     end
 end
 
--- register() must see the defaults: cjc snapshots them for reset on first load
--- The release (akacross.updater): the offer-only update flow every mod shares -
--- the check, the offer, /v update, the update window, the "updated from X"
--- notice. Its state is config/vstorage/update.json; the UI half is akacross.update_ui.
--- The in-game changelog (META-4), newest first: /v version and the
--- "updated to" notice read it. Player-facing lines only.
-local CHANGELOG = {
-    ["0.1.9"] = {
-        "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise.",
-    },
-    ["0.1.8"] = {
-        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
-        "The storage window's enter/exit button presses the key on the next game frame instead of after a 100 ms wait, and does nothing while the game has your controls locked.",
-    },
-    ["0.1.7"] = {
-        "Paraiso is no longer supported. Unity Roleplay is recognised, and storage tracking stays off there until its dialog has been captured.",
-        "Lines it hides from chat are hidden for you only; scripts loaded after it still see them.",
-        "Settings are no longer lost when you quit with /q.",
-        "A missing or damaged file is repaired from this version's own copy, never a newer one.",
-        "A Menu key you can bind to open this window (unbound by default).",
-        "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /v update installs it. Checking at startup is off by default.",
-        "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
-        "A key you have just bound no longer fires on the same press that bound it.",
-        "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
-        "The storage window moves and resizes only while you edit the layout: its pin button, Interface tab > Edit layout or Edit all mods, or /layout. Drag to move, scroll over it to resize, Escape or Done to finish.",
-        "While the settings window is open or you edit the layout, the storage window shows even when closed, with sample vehicles when nothing is stored (they cannot be clicked), so you can place it.",
-        "/v version shows this list.",
-    },
-}
+-- The release (akacross.updater): config/vstorage/update.json; the UI half is
+-- akacross.update_ui.
 
 local release = updaterM.release{
-    changeLog = CHANGELOG,
     label = 'Vstorage', mod = MOD_ID, repo = REPO_URL, version = scriptVersion,
     scriptPath = thisScriptRef.path, command = '/v', log = log,
     say = function(t) formattedAddChatMessage(t) end,
@@ -613,27 +408,18 @@ local release = updaterM.release{
 }
 
 local cfg = configM.open('vstorage')
-    -- No clear hook: every field in here is a scalar or a cdata struct, so
-    -- cjc's merge is a straight overwrite. The one field that needed one - the
-    -- vehicle list, which must replace rather than merge or a sold car comes
-    -- back every launch - is not in this table any more.
+    -- No clear hook: every field is a scalar or a cdata struct.
     :register('vstorage', VStorage, {schema = {version = 1}})
     :register('settings', Settings, {schema = {version = 1, ranges = {uiScale = {0.5, 2.0}}}})
     :register('windows', Windows, {schema = {version = 1}})
     :register('keybinds', Keybinds, {
         schema = {version = 1},
-        -- Lists must replace, not merge, or a rebound key accumulates - but
-        -- clear ONLY the binds the file will restore, or a bind added in a
-        -- later version loads with no keys at all.
+        -- Clears only the binds the file restores.
         clear = hotkeysM.clearSaved,
     })
 
---[[
-    The store writes a directory per server under config/vstorage/, so it is
-    set up the moment the config set has created that - and it is told the
-    directory rather than re-deriving it, so the two can never disagree about
-    where this mod's files live.
-]]
+-- The store writes a directory per server under config/vstorage/, told the
+-- directory the config set created.
 storeM.setup{
     root   = cfg.dir,
     exists = doesDirectoryExist,
@@ -642,26 +428,11 @@ storeM.setup{
 }
 
 --[[
-    migrateOwnLayout() - from this mod's FIRST layout to its current one.
-
-    Builds before this one kept the vehicle lists inside vstorage.json as
-    `Vehicles[serverId][characterName]`. Anyone who ran one of those has a
-    garage in there, and an update that simply stopped reading the field would
-    look exactly like the update having wiped it.
-
-    RUNS AFTER cfg:load() AND READS MEMORY, not the file. `Vehicles` is not a
-    registered field any more, but cjc's merge copies in every key it finds -
-    including ones the target never had - so after a load the old table is
-    sitting on VStorage whether this mod wants it or not.
-
-    That same behaviour is why the field has to be actively DELETED and the
-    file rewritten. Left alone it would be read back and written out on every
-    launch forever: a fossil of the exact bloat the split was meant to remove,
-    carried in the settings file that is rewritten every time a colour changes.
-
-    Idempotent by construction - after the strip and the save there is no
-    `Vehicles` key to find, so the next launch does nothing and costs one
-    absent-field test.
+    migrateOwnLayout(): this mod's first builds kept the lists inside
+    vstorage.json as `Vehicles[serverId][characterName]`. After cfg:load()
+    cjc has merged that key onto VStorage (it copies every key it finds), so
+    this moves the lists to the store, deletes the field and rewrites the
+    file. Idempotent: afterwards there is no `Vehicles` to find.
 ]]
 local function migrateOwnLayout()
     local held = VStorage.Vehicles
@@ -672,13 +443,11 @@ local function migrateOwnLayout()
     if n > 0 then
         log.info("moved %d character list(s) into config/vstorage/<server>/", n)
     end
-    -- Rewrite without the field. Unconditional on having found one: getting
-    -- here at all means the file still carries it.
+    -- Rewrite without the field.
     cfg:save('vstorage')
 end
 
--- "Is this our first run?" must be answered BEFORE the migration, which fills
--- in the very values being probed for.
+-- "First run?" is asked before the migration, which fills in what is probed.
 local firstRun
 do
     local probe = io.open(getWorkingDirectory() .. '\\config\\vstorage\\vstorage.json', 'r')
@@ -690,18 +459,11 @@ release:register(cfg)   -- config/vstorage/update.json
 cfg:load()
 cfg:autosave{quiet = 2000}
 
--- Immediately after load, before anything reads a list: cjc has just put the
--- old nested table back on VStorage, and this is what takes it off again.
+-- Right after load, before anything reads a list.
 migrateOwnLayout()
 
---[[
-    AFTER load(), and that ordering matters. cjc snapshots the config table on
-    its first load to implement reset, so a table mutated BEFORE load() bakes
-    the mutation in as its permanent factory default - "Reset to defaults"
-    would then restore the migrated values instead of the real ones. Applying
-    it after leaves cjc's defaults pristine and makes the migrated values
-    ordinary live settings.
-]]
+-- After load(): cjc snapshots the table on first load for reset, and migrated
+-- values applied before would become the factory defaults.
 if firstRun then
     migrateFromAutobind()
     cfg:save('vstorage')
@@ -710,41 +472,29 @@ end
 -- A settings window is never restored open.
 Windows.states.Settings[0] = false
 
--- A file in which every bind is empty gets the shipped chords back
--- (akacross.hotkeys); one cleared by hand is left alone.
+-- A file in which every bind is empty gets the shipped chords back.
 bindSet:repair(cfg, 'keybinds')
 
 -- ---------------------------------------------------------------------------
 -- Ownership
 -- ---------------------------------------------------------------------------
 --[[
-    Declared before anything is driven, so autobind's copy stands down on its
-    next check rather than fighting us for a frame.
+    Declared before anything is driven. Three claims:
 
-    Three claims, because the three halves fail differently and a user
-    verifying an extraction wants to be able to split them:
-
-      vstorage.dialog    who ANSWERS the storage dialog. Two responses on one
-                         dialog is the wrong car spawned or sold - the one that
-                         must arbitrate. Held through akacross.dialog rather
-                         than claimed by hand here; see dialogM.register below.
-      vstorage.commands  who registers /v, /vst and friends.
-                         sampRegisterChatCommand does not arbitrate - a second
-                         registration silently shadows the first - so autobind
-                         gates its registrar on this.
-      vstorage.window    who draws the window. A duplicate is two tables on the
-                         same pixels: ugly, not harmful.
+      vstorage.dialog    who ANSWERS the storage dialog (through akacross.dialog,
+                         dialogM.register below)
+      vstorage.commands  who registers /v, /vst and friends (registration does
+                         not arbitrate; autobind gates its registrar on this)
+      vstorage.window    who draws the window
 ]]
 -- The claim set (akacross.claims): supersedes autobind's copy, refreshed by
 -- the main loop, handed back on unload. Logs who it stands down for.
 local claimSet = claimsM.join{script = scriptName, supersedes = {'autobind'},
     claims = {'vstorage.commands', 'vstorage.window'}, log = log}
 
--- Shared roleplay facts. This mod reads exactly two: the character name (which
--- is what the store is keyed by) and the mute state (so a refetch does not
--- spend a chat line that will be eaten). `script` is what claims uses to
--- arbitrate the /stats request - this mod parses the reply but does not need
--- to be the one that asks.
+-- Shared roleplay facts: the character name (the store's key) and the mute
+-- state (a refetch must not spend an eaten chat line). `script` arbitrates
+-- the /stats request; this mod parses the reply.
 rpM.setup{script = scriptName, claims = claimsM, log = log.scope('rp').line}
 loginM.setup{
     rp = rpM,
@@ -755,42 +505,18 @@ local loginRead
 local loginReadEpoch
 
 -- ---------------------------------------------------------------------------
--- Server detection
+-- Server detection: rpM.tick() in main(). The store is keyed by server id, so
+-- without it another server's garage would land in Horizon's bucket.
 -- ---------------------------------------------------------------------------
---[[
-    Not optional here, and for a sharper reason than in wanted: the store is
-    KEYED by the server id. Running without detection would file every garage
-    under 'hrp', which is the default profile - so another server's character list
-    would be written into the Horizon bucket and, worse, would read a Horizon
-    list back out and offer to spawn slots that do not exist there.
-
-    Detection is rpM.tick() in main(): retried once a second until the
-    connection is up and a profile is known (akacross.rp).
-]]
 
 -- ---------------------------------------------------------------------------
 -- The acquisition source
 -- ---------------------------------------------------------------------------
---[[
-    HOW THIS CLIENT LEARNS WHAT IS IN STORAGE - the one server-specific part of
-    the mod, behind a seam. The dialog's title, its row format and the chat
-    lines that report a change all belong to a server; the store, the lookup
-    rules, the request machine and the window do not.
-
-    A server with no source registered goes INERT rather than falling back to
-    whichever one happens to exist. That is the whole point: driving Horizon's
-    dialog on another server means answering a menu whose rows mean something
-    else, and a dialog response is not a read - it acts.
-]]
---[[
-    Every source takes the SAME injection, because each needs the same two
-    facts: what just happened and which slot was last asked for. Written as a
-    loop so another server is a line in the register list rather than a copy
-    of this block. Horizon is the only one: Paraiso's went with Paraiso, and
-    Unity Roleplay has none until its dialog is captured (it runs NGG's
-    script, so Horizon's dialog is no guide), so on Unity this mod is inert
-    and says "no source for urp".
-]]
+-- How this client learns what is stored (the dialog's title and rows, the chat
+-- lines reporting changes) is per server; everything else is not. A server
+-- without a source is INERT: a dialog response acts, so another server's rows
+-- must never be answered. Horizon is the only source (Unity: none until
+-- captured). Every source takes the same injection.
 local SOURCE_DEPS = {
     mark      = function(status, vehName, fallback)
         return storageM.mark(status, vehName, fallback)
@@ -805,11 +531,8 @@ for _, impl in ipairs({sourceHrpM}) do
     sources:register(impl)
 end
 
---[[
-    Server facts follow the source. `capacity` and `spawnCap` only fill in the
-    window header, but filing them here rather than in the model is what keeps
-    the model server-agnostic - and it means a second server is a table.
-]]
+-- Server facts follow the source (`capacity`, `spawnCap`, for the header), so
+-- the model stays server-agnostic.
 sources:onSelect(function(impl)
     if impl then storageM.setLimits(impl.capacity, impl.spawnCap) end
     if impl and type(impl.statuses) == 'table' then
@@ -818,12 +541,8 @@ sources:onSelect(function(impl)
     panelM.invalidate()
 end)
 
---[[
-    Selection follows the server, and the initial call is not redundant:
-    rp.profileId() is 'hrp' before detection because that is the default
-    profile, so the mod behaves exactly as it did on Horizon from the first
-    frame, and onProfile only ever has to correct that.
-]]
+-- Selection follows the server; before detection rp.profileId() is the default
+-- 'hrp', and onProfile corrects it.
 sources:selectFor(rpM.profileId())
 if rpM.onProfile then
     rpM.onProfile(function(profile) sources:selectFor(profile.id) end)
@@ -838,12 +557,8 @@ end
 -- ---------------------------------------------------------------------------
 -- The dialog driver
 -- ---------------------------------------------------------------------------
---[[
-    dialogM.setup selects this mod's local-id block AND wires the claim, so
-    `vehicleStorage` is claimed by the register() call below rather than by
-    hand. Both this and autobind register the same logical name; claims
-    resolves one owner and the loser stays completely passive.
-]]
+-- dialogM.setup selects this mod's local-id block and wires the claim:
+-- register() below claims `vehicleStorage`.
 dialogM.setup{script = scriptName, claims = claimsM}
 
 driverM.setup{
@@ -855,8 +570,7 @@ driverM.setup{
 }
 
 --[[
-    Ask the server for the list. Guarded on everything that would waste the
-    chat line it costs:
+    Ask the server for the list, unless it would waste the chat line:
 
       no source     nothing knows what to send or how to read the reply
       not enabled   the user turned tracking off; the command falls through
@@ -896,13 +610,8 @@ local function spawnSlot(id)
     return driverM.requestSpawn(command, id)
 end
 
---[[
-    Clear this character's list and read it back. The two halves are separate
-    on purpose: clearing without refetching leaves an empty window, and
-    refetching without clearing cannot remove a vehicle that was SOLD - absorb
-    merges, so a row the dialog no longer lists would otherwise live forever.
-    That accumulation is visible in autobind's file today.
-]]
+-- Clear this character's list and read it back: absorb() merges, so only a
+-- clear removes a vehicle that was sold.
 local function resetStorage()
     if not storageM.ready() then
         formattedAddChatMessage("Your character is not identified yet.", clr_YELLOW)
@@ -918,11 +627,7 @@ local function resetStorage()
     end
 end
 
---[[
-    Fold the parse into the store, and drop the header cache with it - the
-    counts it shows have just changed, and half a second of a stale header
-    immediately after a fetch is exactly when someone is looking at it.
-]]
+-- Fold the parse into the store and drop the header cache (its counts changed).
 local function absorb(entries)
     local n = storageM.absorb(entries)
     panelM.invalidate()
@@ -935,8 +640,8 @@ dialogM.register('vehicleStorage', {
         return src ~= nil and type(src.matchDialog) == 'function' and src.matchDialog(d)
     end,
     handle = function(d)
-        -- Tracking off means the dialog is the server's business, not ours:
-        -- no parse, no response, no suppression.
+        -- Tracking off: the dialog is the server's (no parse, no response, no
+        -- suppression).
         if not VStorage.Enabled[0] then return nil end
         local src = activeSource()
         local result = driverM.handleDialog(d, src, absorb)
@@ -944,11 +649,7 @@ dialogM.register('vehicleStorage', {
             loginM.markDone('vstorage')
             loginRead = nil
         end
-        --[[
-            The renumbering is a SETTING, so undo it here rather than teaching
-            the driver about the config. handleDialog returns the decorated
-            text; with the toggle off, hand back the server's own.
-        ]]
+        -- Renumbering is a setting: with it off, the server's own text.
         if type(result) == 'table' and not VStorage.Renumber[0] then
             result[6] = d.text
         end
@@ -960,53 +661,34 @@ dialogM.register('vehicleStorage', {
 -- Fonts
 -- ---------------------------------------------------------------------------
 --[[
-    THREE faces from one file, baked at sizes that come from TWO different
-    scales, because the two surfaces are read differently:
+    Three faces from one file, in this order (Fonts[0] - the first added - is
+    what the menu, popups and tooltips draw with):
 
-      menu     the settings window, its popups and tooltips. Follows the shared
-               UI-scale slider (scaleM.font -> the full factor).
-      overlay  the storage window. Follows the RESOLUTION factor times
-               VStorage.OverlayScale, never the slider - see the config note.
-      xsmall   the three corner buttons, so they tuck into the window's top
-               edge without setting the line height. Sized off the overlay face
-               at the same 8:14 ratio, so they grow with the table they sit in.
+      menu     the settings window. Follows the UI-scale slider.
+      overlay  the storage window: the RESOLUTION factor times
+               VStorage.OverlayScale, never the slider.
+      xsmall   the three corner buttons, at 8:14 of the overlay face.
 
-    Baked, not stretched: FontGlobalScale resizes every face at once, which is
-    the thing being separated here.
-
-    ORDER IS LOAD-BEARING, so this is a list and not a pairs() loop. ImGui
-    draws with Fonts[0] whenever nothing is pushed - that is the settings
-    window, every combo popup and every tooltip - and Fonts[0] is simply
-    whichever face was added first. Under pairs() that was whichever one the
-    hash order happened to yield, so a build could come up with the whole menu
-    rendering in the 8px button face.
+    Baked at size, not stretched (FontGlobalScale resizes every face).
 ]]
 local UI_FONT_PX = 14.0
 local SMALL_RATIO = 8.0 / 14.0
 
 local FONT_ORDER = {'menu', 'overlay', 'xsmall'}
 
---- The window's pixel size: the resolution factor (so it grows on a bigger
---- display like everything else) times its own multiplier, with the same
---- readability floor scaleM.font applies. Never the UI-scale slider.
+--- The window's pixel size: the resolution factor times its own multiplier,
+--- with scaleM.font's readability floor. Never the UI-scale slider.
 local function overlayFontPx()
     return math.max(8, UI_FONT_PX * scaleM.auto() * VStorage.OverlayScale[0])
 end
 
---[[
-    The UI half every mod shares (akacross.app). The faces in FONT_ORDER, each
-    with the Font Awesome glyphs merged in - NOT optional decoration: ImGui
-    draws '?' for a codepoint with no glyph behind it - re-baked together on
-    every scale commit. `fontData` stays the global the panel reads.
-]]
---[[
-    PLACING THE STORAGE WINDOW. While the settings window is open or the layout
-    is edited it shows even when closed (/vst) or switched off, so it can be put
-    where it belongs; with nothing stored - or switched off, when the list is
-    no longer read - it shows panel's sample rows, whose clicks are swallowed
-    (a sample row must never send /v). Real vehicles are shown as they are.
-    Not when another copy owns the window.
-]]
+-- The shared UI half (akacross.app): the FONT_ORDER faces, each with the Font
+-- Awesome glyphs merged (without them ImGui draws '?'), re-baked on every scale
+-- commit. `fontData` stays the global the panel reads.
+-- Placing the storage window: with the settings window open or the layout
+-- edited it shows even when closed or switched off; with nothing stored (or
+-- off) it shows the panel's sample rows, whose clicks are swallowed (never a
+-- /v). Not when another copy owns the window.
 local function placingStorage()
     return Windows.states.Settings[0] or windowM.editing()
 end
@@ -1029,12 +711,8 @@ app = appM.new{
         {name = 'xsmall', size = function() return math.max(8, overlayFontPx() * SMALL_RATIO) end, icons = true},
     }},
     onScale = function() panelM.buildScaledConstants() end,
-    --[[
-        Inside the frame, which is the ONLY place text may be measured - see
-        the warning on panel.measure(). Skipped while the window is closed:
-        measuring a window nobody is looking at costs a text-metrics call per
-        frame and leaves its height mid-ease when it reopens.
-    ]]
+    -- Inside the frame, the only place text may be measured (panel.measure());
+    -- skipped while the window is closed.
     prepare = function()
         local storage = app.windows:get('Storage')
         if storage and (Windows.states.Storage[0] or placingStorage()) then
@@ -1056,22 +734,12 @@ local noBackground = imgui.ImVec4(0, 0, 0, 0)
 
 local STORAGE_W, STORAGE_H = panelM.designSize()
 
---[[
-    The storage window.
-
-    Fixed-size, unlike wanted's list: this is a TABLE with four columns whose x
-    positions are part of the design, so it cannot auto-size to its content
-    without the columns moving under the user every time a vehicle is spawned.
-    That also means it never measures text, so a plain arithmetic sizer is
-    correct here - see the long note in wanted.lua about why measuring inside a
-    sizer takes the game down.
-]]
+-- The storage window: a table whose four column positions are the design, so a
+-- fixed width (no auto-size moving columns), and no text measured in its sizer.
 windows:add('Storage', {
     refresh = 15,   -- a list that changes on events; held in between
-    -- Always open: Windows.states.Storage (the key, /vst, the chat toggles)
-    -- is read in conditions instead, so the window can show while it is
-    -- placed (placingStorage) even when closed or switched off, with the
-    -- sample rows when there is nothing real (storageSample above).
+    -- Always open: Windows.states.Storage is read in conditions, so the window
+    -- can show while placed even when closed or off.
     open = new.bool(true),
     conditions = function()
         return claimSet:owns('vstorage.window')
@@ -1082,46 +750,22 @@ windows:add('Storage', {
     pivot = VStorage.Pivot,
     borderSize = VStorage.BorderSize,
     size = imgui.ImVec2(STORAGE_W, STORAGE_H),
-    -- Moved and resized only while the layout is edited (akacross.window
-    -- layout edit). The pin button in its corner is this mod's Edit layout:
-    -- it starts and ends a local edit (layoutPin below), never persisted - a
-    -- window left draggable is a window that gets dragged by accident. The
-    -- wheel sets the Window scale (a font re-bake once the wheel rests).
+    -- Moved and resized only while the layout is edited; the corner pin is this
+    -- mod's Edit layout (a local edit, never persisted). The wheel sets the
+    -- Window scale (a re-bake once it rests).
     movable = true, label = 'Storage',
     resize = {get = function() return VStorage.OverlayScale end, min = 0.5, max = 3.0,
         onCommit = function() app:requestScale() end},
     titlebarHeight = new.int(-1),
     overlay = new.bool(true),
-    --[[
-        ROLE_WINDOW, NOT ROLE_OVERLAY, even though `overlay` above is true.
-        The two are different questions - `overlay` is title chrome, `role` is
-        focus and input policy - and this window answers them differently, the
-        same way fastmap's FastMap does.
-
-        ROLE_OVERLAY ORs in NoMouseInputs (akacross.window OVERLAY_FOCUS_FLAGS),
-        which takes the whole window out of ImGui's hover and click dispatch.
-        Every control in here is a Button: the per-row status cell that spawns
-        the vehicle, and the pin / lock / enter corner buttons. Under
-        NoMouseInputs none of them can ever return true - and since `dragging`
-        starts false and the PIN BUTTON IS ITS ONLY WRITER, the window could
-        not even be unpinned and moved. Passive chrome is what ROLE_OVERLAY is
-        for; this is a panel you click.
-
-        Escape is unaffected: with no `escape` field the registry falls back to
-        allowCursor, which is false here, so this window still never takes it.
-    ]]
+    -- ROLE_WINDOW though `overlay` is true (title chrome vs focus/input policy):
+    -- ROLE_OVERLAY adds NoMouseInputs, and every control here is a button (the
+    -- row's spawn cell, the corner pin/lock/enter). Escape: no `escape` field and
+    -- allowCursor false, so this window never takes it.
     role = windowM.ROLE_WINDOW,
     allowCursor = new.bool(false),
-    --[[
-        WIDTH ONLY. The height is measured from the row count every frame, in
-        panelM.measure() below, because a table whose height is a fixed number
-        of pixels either wastes space or slices its last row in half - and this
-        one did both, at two vehicles and at six.
-
-        The sizer still clamps, so a huge UI scale on a small screen cannot
-        push the window off it; measure() then works inside whatever height
-        that left.
-    ]]
+    -- Width only: the height is measured from the row count every frame
+    -- (panelM.measure()), inside the clamp this leaves.
     sizer = function(size)
         size.x = scaleM.i(STORAGE_W)
         scaleM.clampToScreen(size, 0.92)
@@ -1133,9 +777,8 @@ windows:add('Storage', {
         p:varFloat(imgui.StyleVar.WindowBorderSize, VStorage.BorderSize[0])
         p:varFloat(imgui.StyleVar.WindowRounding, VStorage.Rounding[0])
         p:varVec2(imgui.StyleVar.WindowPadding, VStorage.Padding)
-        -- the window's own face, so VStorage.OverlayScale sizes the table
-        -- without touching the menu. Guarded: a failed atlas rebuild leaves
-        -- the pointers nil and PushFont(nil) faults.
+        -- The window's own face (VStorage.OverlayScale). PushFont(nil) faults
+        -- after a failed atlas rebuild.
         if fontData.overlay.ptr then p:font(fontData.overlay.ptr) end
     end,
     draw = function()
@@ -1154,35 +797,17 @@ windows:add('Storage', {
 -- ---------------------------------------------------------------------------
 -- Settings window
 -- ---------------------------------------------------------------------------
---[[
-    Sized by the Storage tab, the tallest now that the preview has a tab of its
-    own: three sections, the explanatory lines and the reset row come to about
-    425px of body at 1.00x, measured in moondev. The window around it (title,
-    status card, tab strip, footer) is another ~180px, so 610 fits Storage
-    exactly; 618 leaves ~20px between its last row and the footer line.
-
-    It was 700 while the Window tab carried the 160px preview on top of its
-    controls, and every other tab paid for that in dead space. Still well
-    inside the sizer's 0.92-of-screen clamp at 1280x800.
-]]
+-- Sized by the tallest tab, Storage (~425px of body at 1.00x in moondev), plus
+-- ~180px of title, card, tabs and footer: 618 leaves ~20px. Inside the sizer's
+-- 0.92-of-screen clamp at 1280x800.
 local SETTINGS_DESIGN = {w = 640, h = 618}
 
 -- ---------------------------------------------------------------------------
 -- The status card
 -- ---------------------------------------------------------------------------
---[[
-    What the window is configuring, live, at the top of it - the pattern autofps
-    settled on and akacross.style.card now carries for every mod here.
-
-    The fact it exists to surface is WHOSE GARAGE THIS IS. The store is keyed
-    on server and character, so a settings panel that says nothing about either
-    leaves "my list is empty" and "the character name has not arrived yet"
-    looking exactly alike - and the second is the normal state for the first
-    few seconds after a connect.
-
-    Every string is cached on the value that decides it. style.card calls these
-    once per frame.
-]]
+-- Whose garage this is: the store is keyed on server and character, and "my list
+-- is empty" otherwise looks like "the name has not arrived yet" (normal for a
+-- few seconds after a connect). Strings cached on what decides them.
 
 local cardCache = {onFor = nil, on = '', whoFor = nil, who = '', statusFor = nil, status = ''}
 
@@ -1206,9 +831,8 @@ local function cardRight()
     return cardCache.who
 end
 
---- The most disabling reason wins. Ordered by how far it is from the user's
---- control: something else owning the feature, then the switch, then not yet
---- knowing who they are, then merely having nothing stored.
+--- The most disabling reason wins: another owner, then the switch, then an
+--- unknown character, then nothing stored.
 local function cardStatus()
     local taken = claimSet:deferring('vstorage.window')
     local out, held, capacity = storageM.counts()
@@ -1242,19 +866,11 @@ local CARD = {
     onClick = function() VStorage.Enabled[0] = not VStorage.Enabled[0] end,
 }
 
---[[
-    The Interface tab, as data - the same shape wanted, reports and driving
-    pass, so the four mods' Interface tabs are literally the same tab.
-
-    Two scales, because there are two surfaces: the MENU slider (pending behind
-    Apply, since committing re-bakes the atlas) and the WINDOW multiplier,
-    which is live geometry with one re-bake when the drag ends.
-]]
+-- The Interface tab (akacross.interface): the menu slider (pending behind Apply,
+-- a re-bake) and the window multiplier (live, one re-bake when the drag ends).
 local INTERFACE_OPTS = {
     uiScale = Settings.uiScale,
-    -- onApply raises the flag rather than committing: re-baking the font atlas
-    -- is D3D work and must happen in the before-frame hook, on the render
-    -- thread.
+    -- Raises the flag: the re-bake runs in the before-frame hook.
     onApply = function() app:requestScale() end,
     scaleTooltip = 'Size of the settings window and every tooltip.\n' ..
         'The storage window has its own scale below.',
@@ -1266,8 +882,7 @@ local INTERFACE_OPTS = {
             min = 0.5, max = 3.0,
             tooltip = 'Size of the on-screen storage window, independent of the menu.\n' ..
                 'It already grows with your resolution; this is on top of that.',
-            -- drag-END only: this re-bakes the font atlas, and one re-bake per
-            -- frame of a slider drag would stutter
+            -- Drag end only: one re-bake.
             onCommit = function() app:requestScale() end,
         },
     },
@@ -1281,14 +896,9 @@ local INTERFACE_OPTS = {
     },
 }
 
---[[
-    The settings window's tab bar, in order.
-
-    The first two (Storage, Window) come from vstorage.settings, which owns
-    everything they edit. Keybinds and Interface are SHARED modules and are
-    wired here instead, because only the entry holds the tables they need - the
-    bind set and the two scales.
-]]
+-- The settings tabs: Storage and Window from vstorage.settings; Keybinds and
+-- Interface are shared modules wired here (the entry holds the bind set and
+-- the scales).
 local TABS = {}
 for _, tab in ipairs(settingsM.TABS) do TABS[#TABS + 1] = tab end
 TABS[#TABS + 1] = {
@@ -1298,8 +908,7 @@ TABS[#TABS + 1] = {
 TABS[#TABS + 1] = {
     id = 'iface', label = 'Interface',
     draw = function()
-        -- Re-pointed each frame: a config reset is free to hand back a
-        -- different cdata object for the same field.
+        -- Re-pointed each frame: a config reset can swap the cdata.
         INTERFACE_OPTS.uiScale = Settings.uiScale
         INTERFACE_OPTS.overlays[1].cdata = VStorage.OverlayScale
         interfaceM.render(INTERFACE_OPTS)
@@ -1307,23 +916,15 @@ TABS[#TABS + 1] = {
     end,
 }
 
---[[
-    Point the window specs back at the config's cdata after a reset.
-
-    cjc copies a cdata field IN PLACE whenever the on-disk type matches the
-    in-memory one, which keeps every reference valid. Its fallback path (nil
-    target, or a changed type) REPLACES the object - and the registry holds
-    direct references to VStorage.Pivot, VStorage.BorderSize and the
-    Windows.*.* bools. A replaced object there detaches a window from its own
-    settings silently: it keeps drawing, at the old anchor, ignoring the panel.
-]]
+-- Point the window specs back at the config's cdata after a reset: cjc REPLACES
+-- an object when the type changed, and the registry holds VStorage.Pivot,
+-- VStorage.BorderSize and the Windows.*.* bools directly.
 local function rebindWindowConfig()
     if not windows then return end
     local storage = windows:get('Storage')
     if storage then
         storage.pos        = Windows.positions.Storage
-        -- not `open`: the window keeps its own always-true one, and reads
-        -- Windows.states.Storage by name in its conditions
+        -- Not `open`: the window keeps its always-true one.
         storage.pivot      = VStorage.Pivot
         storage.borderSize = VStorage.BorderSize
     end
@@ -1339,9 +940,7 @@ windows:add('Storage Settings', {
     pos = Windows.positions.Settings,
     pivot = imgui.ImVec2(0.5, 0.5),
     size = imgui.ImVec2(SETTINGS_DESIGN.w, SETTINGS_DESIGN.h),
-    -- NoTitleBar: akacross.window 0.3.0 draws the shared bar for every
-    -- non-overlay window, so this wears the same one autobind does instead of
-    -- ImGui's stock grey strip. titlebarHeight below is both its height and the
+    -- NoTitleBar: the registry's shared bar; titlebarHeight is its height and the
     -- drag zone.
     flags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
         + imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoTitleBar,
@@ -1370,17 +969,14 @@ windows:add('Storage Settings', {
         end
         imgui.SameLine()
         if imgui.Button("Reset to defaults") then
-            -- Resets settings only. The vehicle list is not in this config any
-            -- more, so it is not something a reset can reach - which is one of
-            -- the reasons it moved out. See lib/vstorage/store.lua.
+            -- Settings only (the vehicle lists are not in this config).
             cfg:reset()
             bindSet:reset()   -- cjc cannot reset binds; the set restores its own
             settingsM.resync()   -- the scratch buffers still hold the old colours
             interfaceM.resync(Settings.uiScale) -- and so does the pending scale
             rebindWindowConfig() -- and the registry may hold replaced cdata
             panelM.invalidate()
-            -- the reset restores states.Settings to its default (closed), which
-            -- would slam this window shut mid-tweak
+            -- Keep this window open (the reset closes states.Settings).
             Windows.states.Settings[0] = true
             app:requestScale()
             notification.Notification(scriptName, "Settings reset to defaults.", "warn", 6.0)
@@ -1393,16 +989,8 @@ windows:add('Storage Settings', {
 -- ---------------------------------------------------------------------------
 -- Panel wiring
 -- ---------------------------------------------------------------------------
---[[
-    The colour of a status word. Derived from the model's own table rather than
-    from a second hardcoded list, so a source that adds a status gets a sane
-    colour without editing the UI: out is amber, spawnable is green, and
-    anything the server has taken away is red.
-
-    autobind kept a flat statusVehicleColors map with a colour per word, which
-    meant a new status rendered in the fallback red regardless of what it
-    meant.
-]]
+-- A status word's colour from the model's own table: out is amber, spawnable
+-- green, anything the server took away red - so a new status needs no UI edit.
 local STATUS_COLORS = {
     spawnable = imgui.ImVec4(0.30, 0.86, 0.30, 1.0),  -- ready to take out
     out       = imgui.ImVec4(1.00, 0.80, 0.20, 1.0),  -- away from storage
@@ -1416,8 +1004,8 @@ local function colorForStatus(status)
     return STATUS_COLORS.blocked
 end
 
--- Set by the ImGui callback and consumed by main() on its next game tick.
--- Injecting from the callback would be one frame too late for GTA controls.
+-- Set by the ImGui callback, consumed by main() next tick (injected from the
+-- callback it would be a frame late for GTA controls).
 local enterTogglePending = false
 
 local function enterToggleTick()
@@ -1443,16 +1031,13 @@ panelM.setup{
         enterTogglePending = true
     end,
     colorOf = colorForStatus,
-    -- the pin reads and writes this as the panel always did: [0] is "editing",
-    -- and setting it starts or ends this mod's layout edit
+    -- [0] is "editing": setting it starts or ends this mod's layout edit.
     dragging = setmetatable({}, {
         __index = function(_, k) if k == 0 then return windowM.editing() end end,
         __newindex = function(_, k, v) if k == 0 then windowM.setEditing('local', v) end end,
     }),
-    -- A FUNCTION, so the panel reads the CURRENT face every frame. The atlas is
-    -- rebuilt whenever the UI scale changes, and that destroys every ImFont it
-    -- owned - a pointer handed over once here would be dangling from the first
-    -- rebuild onward. See the note in vstorage.panel.
+    -- A function: every atlas rebuild (a UI-scale change) destroys the ImFonts,
+    -- so the current face is read each frame (vstorage.panel).
     smallFont = function() return fontData.xsmall.ptr end,
 }
 
@@ -1474,16 +1059,9 @@ app:start()
 -- ---------------------------------------------------------------------------
 -- Server messages
 -- ---------------------------------------------------------------------------
---[[
-    samp.events allows ONE onServerMessage per Lua state, so the wiring lives
-    here even though the handlers do not: the source owns the eight lines that
-    report a storage change, and akacross.rp owns the identity and mute lines
-    every mod derives from the same stream.
-
-    rp.feed FIRST, and it never returns anything - it only observes. The
-    character name it derives is what the store is keyed by, so it has to have
-    been fed before a dialog can be filed.
-]]
+-- One onServerMessage per Lua state: the source owns the lines reporting a
+-- storage change, akacross.rp the identity and mute lines. rp.feed first (it
+-- only observes): the character name must be known before a dialog is filed.
 function sampev.onServerMessage(color, text)
     local key = rpM.feed(color, text)
     loginM.feedRp(key)
@@ -1491,13 +1069,12 @@ function sampev.onServerMessage(color, text)
         driverM.forget()
         loginRead, loginReadEpoch = nil, nil
     end
-    -- The reply to the login /stats this script sent: hidden from the client
-    -- through the gate only. Never `false` - scripts after us need its org line.
+    -- The reply to the login /stats this script sent: hidden through the gate
+    -- only (scripts after us need its org line).
     if chatGate and loginM.ownStatsLine(text) and chatGate:hide(color, text) then return end
     if not VStorage.Enabled[0] then return end
-    -- A hidden or rewritten line still reaches every script after this one
-    -- (wanted among them) as the server sent it; the gate applies it for the
-    -- client only.
+    -- A hidden or rewritten line still reaches every later script as sent; the
+    -- gate applies it for the client only.
     local result = sources:feedMessage(color, text)
     if chatGate then return chatGate:route(color, text, result) end
     return result
@@ -1520,44 +1097,22 @@ function sampev.onShowDialog(id, style, title, button1, button2, text)
     return dialogM.dispatch(id, style, title, button1, button2, text)
 end
 
---[[
-    A fresh connection is a fresh session: the server despawns personal
-    vehicles when their owner leaves, so every transient status held from last
-    time is now false. normalize() runs on the identity rather than here,
-    because here we do not yet know whose list to sweep - but the intents have
-    to be dropped immediately, or a request left in flight across a
-    disconnection would answer the first dialog seen after the next one.
-]]
+-- A fresh connection is a fresh session: the server despawns personal vehicles
+-- when their owner leaves. The intents are dropped now (a request in flight must
+-- not answer the next connection's first dialog); normalize() runs once the
+-- identity is known.
 function sampev.onConnectionRejected()
     driverM.forget()
     loginM.reset()
     loginRead, loginReadEpoch = nil, nil
 end
 
---[[
-    A NEW CHARACTER MEANS A NEW LIST, and the sweep that goes with it.
-
-    Polled, rather than hung off rpM.onIdentity - and that is not laziness. rp
-    fires onIdentity on the /stats ORG LINE, which is a different and much later
-    event than learning the name: the welcome line names you immediately, the
-    org line needs a /stats to have been sent, arbitrated, answered and parsed.
-    Wiring the sweep to the org line left a window - sometimes a long one, and
-    on a server whose org line does not parse, a permanent one - in which the
-    window showed last session's vehicles as still spawned.
-
-    A poll also covers the case no single event does: switching character
-    without reconnecting. The comparison is against a plain string, so this
-    costs one table read per frame.
-]]
---[[
-    Persist changed lists on a timer rather than on every change.
-
-    A busy minute is a dozen storage lines - each one a status change - and
-    none of them is worth a file write on its own. Ten seconds bounds what a
-    crash can cost to "the statuses of the last few seconds", which the next
-    fetch repairs anyway, and a quiet session never touches the disk at all
-    because dirty() is false.
-]]
+-- A new character means a new list and its sweep. Polled (one string compare a
+-- frame), not on rpM.onIdentity: that fires on the /stats org line, far later
+-- than the name (or never, where the org line does not parse), and a poll also
+-- catches a character switch without a reconnect.
+-- Changed lists are written every ten seconds at most (a quiet session never
+-- writes); a crash costs a few seconds of statuses, which the next fetch repairs.
 local FLUSH_EVERY = 10.0
 local lastFlush = 0
 
@@ -1575,8 +1130,8 @@ local function watchCharacter()
     local name = storageM.character()
     local epoch = loginM.state().welcomeAt
     if name == lastCharacter and epoch == loginReadEpoch then return end
-    -- A welcome resets loginM even when this is the same character reconnecting.
-    -- Do not reset it a second time here and throw away that public anchor.
+    -- A welcome already reset loginM, even for the same character reconnecting:
+    -- not again here.
     if name ~= lastCharacter and lastCharacter and epoch == loginReadEpoch then
         loginM.feedRp('welcome')
         epoch = loginM.state().welcomeAt
@@ -1586,18 +1141,10 @@ local function watchCharacter()
     driverM.forget()
     if not name or not epoch then return end
 
-    --[[
-        The server despawns personal vehicles when their owner leaves, so every
-        transient status held from the last session is now false. Only the
-        transient ones: Impounded and Disabled outlive a session and must
-        survive, or the window offers to spawn a car the server will refuse.
-    ]]
-    --[[
-        Flush the OUTGOING character before switching. The cache is keyed by
-        (server, character), so nothing is lost by leaving it dirty - but a
-        crash before the next timed flush would be, and a character switch is
-        exactly when someone is about to quit or reconnect.
-    ]]
+    -- Only the transient statuses end with the session (the server despawns
+    -- personal vehicles); Impounded and Disabled outlive it.
+    -- Flush the outgoing character before switching (someone switching is about
+    -- to quit or reconnect).
     storageM.flush()
 
     local swept = storageM.normalize()
@@ -1606,11 +1153,9 @@ local function watchCharacter()
         swept > 0 and (', %d reset to Stored'):format(swept) or '')
 end
 
---[[
-    One login read, with no resend. A refusal before sending leaves the request
-    armed. Once a command leaves, a missing dialog ends at the shared timeout;
-    clearing its intent matters too, or the next manual dialog would be eaten.
-]]
+-- One login read, no resend. A refusal before sending keeps the request armed;
+-- after sending, a missing dialog ends at the shared timeout and its intent is
+-- cleared (or the next manual dialog would be eaten).
 local function readOnLogin()
     if not loginRead then return end
     if loginRead.sent then
@@ -1643,15 +1188,10 @@ local keyFunctions = {
     Refetch = function() resetStorage() end,
 }
 
---[[
-    Key capture for the Keybinds tab. onWindowMessage is the only place a press
-    arrives exactly once, with its virtual-key code, before the game acts on
-    it. The message is CONSUMED while capturing, so binding a key does not also
-    fire its action on the press that bound it.
-]]
+-- Key capture for the Keybinds tab (consumed, so binding a key does not also fire
+-- it).
 function onWindowMessage(msg, wparam, lparam)
-    -- An armed rebind takes the key first (Escape included: it cancels the
-    -- rebind rather than closing the menu).
+    -- An armed rebind takes the key first (Escape cancels it).
     if bindSet:message(msg, wparam) then return end
     if msg == 7 then stateM.feedFocus(true) elseif msg == 8 then stateM.feedFocus(false) end
     -- Escape closes the focused menu instead of opening the game's pause screen.
@@ -1659,15 +1199,9 @@ function onWindowMessage(msg, wparam, lparam)
 end
 
 -- ---------------------------------------------------------------------------
--- The window's own visibility
+-- The window's own visibility: vstorage.state, from the two chat toggles; nil
+-- (both off) leaves the window as the user put it.
 -- ---------------------------------------------------------------------------
---[[
-    vstorage.state answers "should the window be up right now" from the two
-    chat toggles. nil means it has no opinion - both toggles off - and the
-    window is left exactly as the user put it. See the long note there: this is
-    the difference between a window that helps and one that cannot be kept
-    open.
-]]
 local function updateAutoVisibility()
     if not VStorage.Enabled[0] or not VStorage.Menu[0] then return end
     local want = stateM.shouldShow(VStorage.ChatOpen[0], VStorage.ChatText[0])
@@ -1677,19 +1211,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Commands
 -- ---------------------------------------------------------------------------
---[[
-    One command surface, three aliases, exactly the set autobind registered so
-    a user's muscle memory is unchanged: /v, /vstorage, /vst.
-
-    SUB-COMMANDS ARE CHECKED FIRST, and they can never shadow a vehicle: a
-    lookup only ever runs on a slot NUMBER or a partial model name, and
-    "settings" is neither a number nor any vehicle in San Andreas. Spelled out
-    rather than left to chance, because the failure would be a spawn.
-]]
---- Forward declaration: handleStorageCommand calls this and it is defined
---- below, next to the driver detail it needs. A `function refetchOrSend()`
---- without this would be a GLOBAL - it would work, since globals resolve at
---- call time, and it would be the only one this file leaks.
+-- /v, /vstorage, /vst. Sub-commands first: a lookup only runs on a slot number
+-- or a partial model name, and "settings" is neither.
+--- Forward-declared: defined below, next to the driver detail it needs.
 local refetchOrSend
 
 local function printUsage(cmd)
@@ -1716,18 +1240,13 @@ end
 
 local function handleStorageCommand(cmd, params)
     params = (params or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    -- `/v log [level|area]`: what vstorage shows in chat (akacross.log), before
-    -- anything else - even with storage switched off. No vehicle name starts
-    -- with "log", and it has to be the whole word.
+    -- `/v log [level|area]` first, even with storage off (the whole word; no
+    -- vehicle starts with "log").
     local logArgs = params:match('^%s*[Ll][Oo][Gg]%f[%A]%s*(.-)%s*$')
     if logArgs then log.reply(logArgs, ('/%s log'):format(cmd)) return end
     if release:command(params) then return end   -- /v update
 
-    --[[
-        Tracking off: the command is the server's, unchanged. Not a refusal -
-        a user who turns this mod's tracking off still wants /v to open their
-        storage.
-    ]]
+    -- Tracking off: /v is the server's, unchanged.
     if not VStorage.Enabled[0] then
         local command = storageCommand()
         sampSendChat(command or ('/' .. cmd))
@@ -1743,13 +1262,8 @@ local function handleStorageCommand(cmd, params)
     if sub == 'refetch' or sub == 'reset' then resetStorage() return end
 
     if params == "" then
-        --[[
-            WHAT A BARE COMMAND DOES DEPENDS ON THE CHAT TOGGLES, and this is
-            autobind's rule carried over. With either toggle on the window
-            shows ITSELF while you type, so toggling it here would fight that -
-            and the useful thing left to do is open the server's own dialog.
-            With both off the window is manual, and this is how you open it.
-        ]]
+        -- A bare command: with a chat toggle on the window shows itself while
+        -- typing, so open the server's dialog; with both off, toggle the window.
         if VStorage.Menu[0] and not VStorage.ChatOpen[0] and not VStorage.ChatText[0] then
             Windows.states.Storage[0] = not Windows.states.Storage[0]
         else
@@ -1763,13 +1277,7 @@ local function handleStorageCommand(cmd, params)
         return
     end
 
-    --[[
-        A SLOT is all digits. Deliberately not tonumber(): `tonumber("inf")` is
-        a number in Lua, and autobind carried an explicit `params ~= "inf"`
-        guard for exactly that - typing /v inf otherwise took the numeric path
-        with a slot of infinity. A digit test has no such holes and needs no
-        special case.
-    ]]
+    -- A SLOT is all digits (not tonumber(): "inf" is a number).
     if params:match('^%d+$') then
         local slot = tonumber(params)
         local capacity = select(3, storageM.counts())
@@ -1779,12 +1287,8 @@ local function handleStorageCommand(cmd, params)
         end
         local entry = storageM.bySlot(slot)
         if not entry then
-            --[[
-                An empty list is not "no such vehicle" - it is "we have not
-                read the list yet", and refusing there would make the command
-                useless on the first use after a connect. So the slot is sent
-                on trust and the server decides, which is what autobind did.
-            ]]
+            -- An empty list means "not read yet": the slot is sent on trust and
+            -- the server decides.
             if #storageM.list() == 0 then
                 formattedAddChatMessage("Storage has not been read yet; trying that slot anyway...")
                 spawnSlot(slot - 1)
@@ -1807,9 +1311,8 @@ local function handleStorageCommand(cmd, params)
     end
 end
 
---- A bare command with the window auto-showing: open the server's dialog. Goes
---- through the driver so it is one code path, and so a request already in
---- flight is refused rather than doubled.
+--- A bare command with the window auto-showing: open the server's dialog through
+--- the driver (a request in flight is refused, not doubled).
 function refetchOrSend()
     local command = storageCommand()
     if not command then
@@ -1817,9 +1320,8 @@ function refetchOrSend()
         return
     end
     if driverM.busy() then return end
-    -- NOT requestList: that one cancels out of the dialog. The user asked to
-    -- SEE it, so no intent is armed and the dialog falls through to be shown
-    -- (renumbered).
+    -- Not requestList (that cancels out of the dialog): no intent, so the dialog
+    -- is shown (renumbered).
     driverM.clearIntent()
     sampSendChat(command)
 end
@@ -1838,14 +1340,8 @@ function main()
     release:start()   -- the post-update notice, then the startup check when turned on
 
 
-    --[[
-        Registered only when this state owns them. sampRegisterChatCommand does
-        not arbitrate - a second registration silently shadows the first - so
-        taking these while autobind still has them would leave the user driving
-        this mod's handler with autobind's window on screen. autobind gates its
-        own registrar on the same claim (its registrar UNREGISTERS before it
-        registers, so it would otherwise steal them straight back).
-    ]]
+    -- Only while this state owns them: registration does not arbitrate, and
+    -- autobind's registrar unregisters before it registers.
     if claimSet:owns('vstorage.commands') then
         for _, cmd in ipairs(COMMANDS) do
             cmdM.register(cmd, function(params)
@@ -1889,17 +1385,11 @@ end
 -- ---------------------------------------------------------------------------
 function onScriptTerminate(scr, quitGame)
     if scr ~= thisScriptRef then return end
-    -- Close the exit gate first: everything below can yield or fault, and the
-    -- renderer must not still be drawing while it does.
+    -- Close the exit gate first.
     terminating = true
     pcall(cmdM.release, quitGame)   -- our chat commands; none while the game quits
-    --[[
-        Both flushed even on a game QUIT: it is file I/O, not SA-MP. The vehicle
-        lists change without the user asking (a status off the chat stream),
-        and the settings write only what is still pending - staged with a .bak
-        (akacross.carbJsonConfig 0.1.2), so a write racing the game's teardown
-        no longer truncates the file it replaces.
-    ]]
+    -- Both flushed even on a game quit (file I/O, not SA-MP): the lists change
+    -- unasked, and settings writes are staged with a .bak.
     pcall(function() storageM.flush() end)
     pcall(function() cfg:flush() end)
     claimSet:shutdown()
