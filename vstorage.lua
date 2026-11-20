@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.10")
+script_version("0.1.11")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/vstorage")
 
@@ -1362,21 +1362,32 @@ function main()
     -- a config file the schema had to reset was backed up first; say where
     for _, note in ipairs(cfg:notes()) do formattedAddChatMessage(note, clr_YELLOW) end
 
+    -- Login, /stats, claims and config count in seconds: 20 times a second
+    -- (loginM.state() copies a table per call). Input and the window that
+    -- follows the chat stay every frame.
+    local SLOW_EVERY, slowAt = 0.05, -math.huge
     while true do
         wait(0)
         enterToggleTick()
-        claimSet:tick()   -- claims refresh every 2 s
-        rpM.tick()   -- server detection, once a second until a profile is known
-        if chatGate then chatGate:pump() end
-        loginM.tick()
-        stateM.tickActivity()
-        watchCharacter()
-        loginM.tickStats()
-        readOnLogin()
+        local now = os.clock()
+        local slow = now - slowAt >= SLOW_EVERY
+        if slow then
+            slowAt = now
+            claimSet:tick()   -- claims refresh every 2 s
+            rpM.tick()   -- server detection, once a second until a profile is known
+            if chatGate then chatGate:pump() end
+            loginM.tick()
+            stateM.tickActivity()
+            watchCharacter()
+            loginM.tickStats()
+            readOnLogin()
+        end
         updateAutoVisibility()
         bindSet:poll(keyFunctions)
-        flushStorage()
-        cfg:poll(getGameTimer())
+        if slow then
+            flushStorage()
+            cfg:poll(getGameTimer())
+        end
     end
 end
 

@@ -1,6 +1,12 @@
 {
     "entries": [
         {
+            "version": "0.1.11",
+            "changes": [
+                "Does less work each frame: settings, claims and server detection run 20 times a second instead of every frame."
+            ]
+        },
+        {
             "version": "0.1.10",
             "changes": [
                 "The akacross libraries it shares with the other akacross mods now update on their own, as Shared runtime in Interface > Updates: a fix to them no longer waits for a new version of this mod."
