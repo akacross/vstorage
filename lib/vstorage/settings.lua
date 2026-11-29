@@ -6,7 +6,7 @@
     config behind this panel - a reset, a reload - must call resync().
 ]]
 
-local M = { _VERSION = '0.1.5' }
+local M = { _VERSION = '0.1.6' }
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -168,12 +168,12 @@ local function renderPreview()
     imgui.PushStyleColor(imgui.Col.Border,
         VStorage.ShowBorder[0] and VStorage.BorderColor
             or (VStorage.ShowBackground[0] and VStorage.BackgroundColor or noBackground))
-    imgui.PushStyleVarFloat(imgui.StyleVar.ChildBorderSize, VStorage.BorderSize[0])
-    imgui.PushStyleVarFloat(imgui.StyleVar.ChildRounding, VStorage.Rounding[0])
-    imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, VStorage.Padding)
+    imgui.PushStyleVar(imgui.StyleVar.ChildBorderSize, VStorage.BorderSize[0])
+    imgui.PushStyleVar(imgui.StyleVar.ChildRounding, VStorage.Rounding[0])
+    imgui.PushStyleVar(imgui.StyleVar.WindowPadding, VStorage.Padding)
 
     -- border = true, or ChildBorderSize and the Border colour preview as no-ops.
-    if imgui.BeginChild('##vstPreview', previewSize, true) then
+    if imgui.BeginChild('##vstPreview', previewSize, imgui.ChildFlags.Borders) then
         panelM.render{
             label = 'Vehicle Storage',
             -- The padlock, whenever the user has it on.

@@ -9,7 +9,7 @@
     this draws every frame the chat box is open.
 ]]
 
-local M = { _VERSION = '0.3.1' }
+local M = { _VERSION = '0.3.2' }
 
 local imgui       = require('akacross.mimgui')
 local scaleM      = require('akacross.scale')
@@ -417,7 +417,7 @@ function M.render(opts)
 
     -- Fills what the measured height left.
     if imgui.BeginChild('##vstBody' .. (opts.idTag or ''),
-                        imgui.GetContentRegionAvail(), false) then
+                        imgui.GetContentRegionAvail()) then
         M.renderTable(opts)
     end
     imgui.EndChild()
@@ -447,8 +447,8 @@ function M.renderTable(opts)
 
     rowSpacingVec.x = imgui.GetStyle().ItemSpacing.x
     rowSpacingVec.y = S.rowSpacing.y
-    imgui.PushStyleVarVec2(imgui.StyleVar.ItemSpacing, rowSpacingVec)
-    imgui.PushStyleVarVec2(imgui.StyleVar.FramePadding, S.rowPadding)
+    imgui.PushStyleVar(imgui.StyleVar.ItemSpacing, rowSpacingVec)
+    imgui.PushStyleVar(imgui.StyleVar.FramePadding, S.rowPadding)
 
     local drawList  = imgui.GetWindowDrawList()
     local bandColor = imgui.ColorConvertFloat4ToU32(M.colors.band)
@@ -466,7 +466,7 @@ function M.renderTable(opts)
             local p = imgui.GetCursorScreenPos()
             bandMin.x, bandMin.y = p.x - S.padLeft, p.y
             bandMax.x, bandMax.y = p.x + width - gutter, p.y + rowH
-            drawList:AddRectFilled(bandMin, bandMax, bandColor, 0, 0)
+            drawList:AddRectFilled(bandMin, bandMax, bandColor, 0)
         end
 
         imgui.SetCursorPosX(originX + S.col.id)
