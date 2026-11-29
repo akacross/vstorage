@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.12")
+script_version("0.1.13")
 script_authors("akacross")
-script_url("https://gitlab.com/akacross/vstorage")
+script_url("https://github.com/akacross/vstorage")
 
 -- Profiler first (akacross.perf): it has to see every wait() and event handler
 -- this script registers. Inert until /perf turns it on for every mod at once.
@@ -28,7 +28,7 @@ local scriptVersion = thisScriptRef.version
 local terminating = false
 local shortName   = "vst"
 local MOD_ID      = 'vstorage'
-local REPO_URL    = 'https://gitlab.com/akacross/vstorage'
+local REPO_URL    = 'https://updates.akacross.com/akacross/vstorage'
 local RELEASE_REF = 'v' .. scriptVersion
 
 -- ---------------------------------------------------------------------------
