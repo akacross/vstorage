@@ -1,6 +1,15 @@
 {
     "entries": [
         {
+            "version": "0.1.14",
+            "changes": [
+                "Checking for updates, the beta channel and the shared runtime have an Updates tab of their own, apart from the interface settings. It also says when the mod runs on an older copy of the shared runtime until it updates.",
+                "Telling when you are AFK comes from the shared runtime, the same timer autobind uses. It works as before: 90 seconds without moving, firing, typing or driving, and looking behind now counts as activity too.",
+                "The Save, Reset to defaults and Close buttons under the settings come from the shared runtime, the same row every mod uses.",
+                "Built on shared runtime 1.4.4."
+            ]
+        },
+        {
             "version": "0.1.13",
             "changes": [
                 "Updates and repairs now come from updates.akacross.com, with GitHub as the fallback when it is down; GitLab is no longer used. Built on shared runtime 1.4.0."

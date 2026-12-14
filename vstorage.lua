@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("vstorage")
 script_description("Vehicle storage, per server and per character. Reads the storage dialog, tracks what is out, and spawns a slot by number or by name.")
-script_version("0.1.13")
+script_version("0.1.14")
 script_authors("akacross")
 script_url("https://github.com/akacross/vstorage")
 
@@ -896,8 +896,8 @@ local INTERFACE_OPTS = {
     },
 }
 
--- The settings tabs: Storage and Window from vstorage.settings; Keybinds and
--- Interface are shared modules wired here (the entry holds the bind set and
+-- The settings tabs: Storage and Window from vstorage.settings; Keybinds,
+-- Interface and Updates are shared modules wired here (the entry holds the bind set and
 -- the scales).
 local TABS = {}
 for _, tab in ipairs(settingsM.TABS) do TABS[#TABS + 1] = tab end
@@ -912,8 +912,11 @@ TABS[#TABS + 1] = {
         INTERFACE_OPTS.uiScale = Settings.uiScale
         INTERFACE_OPTS.overlays[1].cdata = VStorage.OverlayScale
         interfaceM.render(INTERFACE_OPTS)
-        updateUiM.section(release)
     end,
+}
+TABS[#TABS + 1] = {
+    id = 'upd', label = 'Updates',
+    draw = function() updateUiM.tab(release) end,
 }
 
 -- Point the window specs back at the config's cdata after a reset: cjc REPLACES
@@ -934,6 +937,28 @@ local function rebindWindowConfig()
         settings.open = Windows.states.Settings
     end
 end
+
+-- Save / Reset to defaults / Close (akacross.style).
+local settingsFooter = styleM.footer{
+    save = function()
+        cfg:save()
+        notification.Notification(scriptName, "Settings saved.", "success", 5.0)
+    end,
+    reset = function()
+        -- Settings only (the vehicle lists are not in this config).
+        cfg:reset()
+        bindSet:reset()   -- cjc cannot reset binds; the set restores its own
+        settingsM.resync()   -- the scratch buffers still hold the old colours
+        interfaceM.resync(Settings.uiScale) -- and so does the pending scale
+        rebindWindowConfig() -- and the registry may hold replaced cdata
+        panelM.invalidate()
+        -- Keep this window open (the reset closes states.Settings).
+        Windows.states.Settings[0] = true
+        app:requestScale()
+        notification.Notification(scriptName, "Settings reset to defaults.", "warn", 6.0)
+    end,
+    close = function() Windows.states.Settings[0] = false end,
+}
 
 windows:add('Storage Settings', {
     open = Windows.states.Settings,
@@ -961,28 +986,7 @@ windows:add('Storage Settings', {
 
         styleM.tabBodies("##vstTabs", "##vstBody_", TABS, styleM.tabBodySize)
 
-        -- Footer outside every child, so it cannot be scrolled away from.
-        imgui.Separator()
-        if imgui.Button("Save") then
-            cfg:save()
-            notification.Notification(scriptName, "Settings saved.", "success", 5.0)
-        end
-        imgui.SameLine()
-        if imgui.Button("Reset to defaults") then
-            -- Settings only (the vehicle lists are not in this config).
-            cfg:reset()
-            bindSet:reset()   -- cjc cannot reset binds; the set restores its own
-            settingsM.resync()   -- the scratch buffers still hold the old colours
-            interfaceM.resync(Settings.uiScale) -- and so does the pending scale
-            rebindWindowConfig() -- and the registry may hold replaced cdata
-            panelM.invalidate()
-            -- Keep this window open (the reset closes states.Settings).
-            Windows.states.Settings[0] = true
-            app:requestScale()
-            notification.Notification(scriptName, "Settings reset to defaults.", "warn", 6.0)
-        end
-        imgui.SameLine()
-        if imgui.Button("Close") then Windows.states.Settings[0] = false end
+        settingsFooter()
     end,
 })
 

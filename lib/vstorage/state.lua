@@ -12,7 +12,7 @@
     user opened by hand is not closed next frame. Natives are injected.
 ]]
 
-local M = { _VERSION = '0.1.2' }
+local M = { _VERSION = '0.2.0' }
 
 local deps = {
     chatActive = function() return false end,  -- sampIsChatInputActive
@@ -54,25 +54,8 @@ function M.reset()
     return M
 end
 
-local gkeys = require('game.keys')
+local playerM = require('akacross.player')   -- the AFK timer
 
--- The keys that mean a human is at the keyboard: movement, entering a vehicle,
--- sprint, fire, crouch, look-behind, walk and jump.
-local AFK_KEYS = {
-    gkeys.player.GOLEFT_GORIGHT,
-    gkeys.player.GOFORWARD_GOBACK,
-    gkeys.player.ENTERVEHICLE,
-    gkeys.player.SPRINT,
-    gkeys.player.FIREWEAPON,
-    gkeys.player.CROUCH,
-    gkeys.player.LOOKBEHIND,
-    gkeys.player.WALK,
-    gkeys.player.JUMP
-}
-
--- autobind's values, kept identical so both copies flip AFK on the same tick.
-local AFK_TIMER   = 90.0  -- inactive this long -> AFK
-local AFK_TIMEOUT = 5.0   -- min gap between activity resets
 local PAUSE_TIMER = 2.5
 
 local clock = os.clock
@@ -80,10 +63,7 @@ local clock = os.clock
 local state = {
     spectating     = false,
     focused        = true,
-    afk            = false,
     pausedLength   = 0,
-    afkLast        = 0,
-    afkSentTime    = 0,
     pauseLast      = 0,
     started        = false,
 }
@@ -91,7 +71,7 @@ local state = {
 -- ---------------------------------------------------------------- queries
 function M.spectating()     return state.spectating end
 function M.focused()        return state.focused end
-function M.afk()            return state.afk end
+function M.afk()            return playerM.isAfk() end
 
 
 function M.feedSpectating(on) state.spectating = on and true or false end
@@ -104,10 +84,7 @@ function M.feedFocus(focused)
         state.pausedLength = now - state.pauseLast
         state.pauseLast = now
         state.focused = true
-        if state.afk or (now - state.afkLast >= AFK_TIMER) then
-            state.afkLast, state.afkSentTime = now, now
-            state.afk = false
-        end
+        playerM.markActive()
     else
         state.focused = false
         state.pauseLast = now
@@ -115,53 +92,21 @@ function M.feedFocus(focused)
 end
 
 -- -------------------------------------------------------------------- tick
--- tickActivity(): the AFK poll, once per frame. Pass the timer and you are AFK;
--- any activity resets it (no more often than AFK_TIMEOUT). The first call only
--- seeds the timers (else a mid-session load is AFK on its first frame).
+-- tickActivity(): once per frame. The AFK timer is akacross.player's; the first
+-- call also starts the pause clock.
 function M.tickActivity()
-    local now = clock()
-
     if not state.started then
         state.started = true
-        state.afkLast, state.afkSentTime = now, now
-        state.pauseLast = now
-        state.afk = false
-        return
+        state.pauseLast = clock()
     end
-
-    if now - state.afkLast >= AFK_TIMER then
-        state.afkLast = now
-        state.afk = true
-        return
-    end
-
-    -- Rate-limit the activity reset; everything below is a "still here" signal.
-    if now - state.afkSentTime <= AFK_TIMEOUT then return end
-
-    local function active()
-        state.afk = false
-        state.afkLast, state.afkSentTime = now, now
-    end
-
-    if sampIsChatInputActive() then active() return end
-
-    local ped = PLAYER_PED
-    if isCharInAnyCar(ped) then
-        local veh = storeCarCharIsInNoSave(ped)
-        if getCarSpeed(veh) > 1.0 then active() return end
-    end
-
-    local h = PLAYER_HANDLE
-    for _, key in ipairs(AFK_KEYS) do
-        if isButtonPressed(h, key) then active() return end
-    end
+    playerM.afkTick()
 end
 
 
 -- AFK and focus gate only automatic login commands; manual storage controls work
 -- regardless, interior streaming included.
 function M.loginActive()
-    return state.spectating or (not state.afk and state.focused)
+    return state.spectating or (not playerM.isAfk() and state.focused)
 end
 
 return M
